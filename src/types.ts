@@ -1,0 +1,55 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export type GameMode = 'title' | 'playing' | 'map' | 'paused';
+
+export interface PlayerStats {
+  health: number; // 0 to 100
+  armor: number;  // 0 to 100
+  cash: number;
+  wantedLevel: number; // 0 to 5 stars
+  zoneName: string;
+  speedKmh: number;
+  inVehicle: boolean;
+  vehicleType: 'car' | 'rover' | 'bike' | 'boat' | 'helicopter' | 'none';
+  nearDoorPrompt?: string | null;
+  gear?: string;
+  rpm?: number;
+  clockTime?: string;
+  isDrifting?: boolean;
+  // Helicopter Flight Telemetry
+  altitudeMeters?: number;
+  rotorRpm?: number;
+  verticalSpeedMps?: number;
+  // Boat Limitation Telemetry
+  isBoatGrounded?: boolean;
+  isBoatInAbyss?: boolean;
+}
+
+export interface MapBlip {
+  id: string;
+  name: string;
+  type: 'safehouse' | 'park' | 'garage' | 'marina' | 'mountain' | 'mission' | 'custom' | 'car' | 'bike' | 'boat' | 'helicopter' | 'helipad';
+  x: number;
+  z: number;
+  color: string;
+  description: string;
+}
+
+export interface RadioStation {
+  id: string;
+  name: string;
+  genre: string;
+  frequency: string;
+}
+
+export interface MissionObjective {
+  id: string;
+  title: string;
+  description: string;
+  targetBlipId: string;
+  rewardCash: number;
+  isCompleted: boolean;
+}
