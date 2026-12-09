@@ -15,6 +15,8 @@ export interface PlayerStats {
   inVehicle: boolean;
   vehicleType: 'car' | 'rover' | 'bike' | 'boat' | 'helicopter' | 'none';
   nearDoorPrompt?: string | null;
+  nearVehiclePrompt?: string | null;
+  cameraModeName?: string;
   gear?: string;
   rpm?: number;
   clockTime?: string;
@@ -23,9 +25,16 @@ export interface PlayerStats {
   altitudeMeters?: number;
   rotorRpm?: number;
   verticalSpeedMps?: number;
-  // Boat Limitation Telemetry
+  // Boat & World Perimeter Telemetry
   isBoatGrounded?: boolean;
   isBoatInAbyss?: boolean;
+  nearWorldBoundary?: boolean;
+  isPointerLocked?: boolean;
+  timeOfDayLabel?: string;
+  // 100+ KM Grand Racing Circuit Telemetry
+  onRaceTrack?: boolean;
+  trackKmMark?: number;
+  trackTotalKm?: number;
 }
 
 export interface MapBlip {

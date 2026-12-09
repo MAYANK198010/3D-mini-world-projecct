@@ -1,6 +1,6 @@
 {
   "name": "Indian 3D Topography & Inclusive Living Realm",
-  "description": "High-resolution 3D Indian subcontinent topography with real-time weather effects, dynamic seas, GPS location tracking, and an accessible universal-design home and park.",
-  "requestFramePermissions": ["geolocation"],
+  "description": "High-resolution 3D Indian subcontinent topography with real-time weather effects, dynamic seas, driveable vehicles, and an accessible universal-design home and park.",
+  "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -9,11 +9,13 @@ class ProceduralGameAudio {
   private isMuted: boolean = false;
   private masterGain: GainNode | null = null;
 
-  // Vehicle engine sound
+  // Vehicle engine sound (active strictly while player is driving a vehicle)
   private engineOsc: OscillatorNode | null = null;
   private engineSubOsc: OscillatorNode | null = null;
+  private engineFilter: BiquadFilterNode | null = null;
   private engineGain: GainNode | null = null;
   private isEngineRunning: boolean = false;
+  private lastSkidTime: number = 0;
 
   // Wind rush node
   private windSource: AudioBufferSourceNode | null = null;
@@ -90,11 +92,12 @@ class ProceduralGameAudio {
     return this.isMuted;
   }
 
-  // Engine synthesizer using dual harmonic sawtooth/triangle
+  // Engine synthesizer using dual harmonic sawtooth/triangle with dynamic throttle filter
   private startEngineAudio() {
     if (!this.ctx || !this.masterGain) return;
     this.engineOsc = this.ctx.createOscillator();
     this.engineSubOsc = this.ctx.createOscillator();
+    this.engineFilter = this.ctx.createBiquadFilter();
     this.engineGain = this.ctx.createGain();
 
     this.engineOsc.type = 'sawtooth';
@@ -103,19 +106,47 @@ class ProceduralGameAudio {
     this.engineOsc.frequency.setValueAtTime(45, this.ctx.currentTime);
     this.engineSubOsc.frequency.setValueAtTime(22.5, this.ctx.currentTime);
 
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(320, this.ctx.currentTime);
+    this.engineFilter.type = 'lowpass';
+    this.engineFilter.frequency.setValueAtTime(280, this.ctx.currentTime);
+    this.engineFilter.Q.setValueAtTime(2.2, this.ctx.currentTime);
 
+    // Strictly silent until player actually enters & drives a vehicle
     this.engineGain.gain.setValueAtTime(0, this.ctx.currentTime);
 
-    this.engineOsc.connect(filter);
-    this.engineSubOsc.connect(filter);
-    filter.connect(this.engineGain);
+    this.engineOsc.connect(this.engineFilter);
+    this.engineSubOsc.connect(this.engineFilter);
+    this.engineFilter.connect(this.engineGain);
     this.engineGain.connect(this.masterGain);
 
     this.engineOsc.start();
     this.engineSubOsc.start();
+  }
+
+  public stopVehicleEngine() {
+    this.isEngineRunning = false;
+    if (!this.ctx) return;
+    if (this.engineGain) {
+      this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+    }
+    if (this.windGain) {
+      this.windGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  public stopAll() {
+    this.stopVehicleEngine();
+    if (!this.ctx) return;
+    if (this.sirenGain) {
+      this.sirenGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
+    }
+    if (this.ambientGain) {
+      this.ambientGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.08);
+    }
+  }
+
+  public resumeAmbient() {
+    if (!this.ctx || !this.ambientGain) return;
+    this.ambientGain.gain.setTargetAtTime(this.isMuted ? 0 : 0.035, this.ctx.currentTime, 0.2);
   }
 
   public updateVehicleEngine(
@@ -123,60 +154,70 @@ class ProceduralGameAudio {
     inVehicle: boolean,
     gear: string = '1',
     rpm: number = 1000,
-    vehicleType: 'car' | 'rover' | 'bike' | 'boat' | 'helicopter' = 'car'
+    vehicleType: 'car' | 'rover' | 'bike' | 'boat' | 'helicopter' = 'car',
+    isThrottleActive: boolean = false
   ) {
-    this.initCtx();
-    if (!this.ctx || !this.engineGain || !this.engineOsc || !this.engineSubOsc) return;
-
     if (!inVehicle) {
-      this.engineGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
-      if (this.windGain) this.windGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.1);
+      this.stopVehicleEngine();
       return;
     }
+
+    this.initCtx();
+    if (!this.ctx || !this.engineGain || !this.engineOsc || !this.engineSubOsc || !this.engineFilter) return;
+
+    this.isEngineRunning = true;
+    const now = this.ctx.currentTime;
+    const loadBoost = isThrottleActive ? 1.35 : 1.0;
 
     if (vehicleType === 'helicopter') {
       // Twin Turboshaft Turbine Engine Whine + Heavy 4-Blade Rotor Downwash Chop
       const normRpm = Math.max(0.05, Math.min(1.0, rpm / 4500));
-      const rotorFreq = 18 + normRpm * 22 + Math.sin(this.ctx.currentTime * 24) * 2.0; // 18-40 Hz blade thud
-      const turbineFreq = 280 + normRpm * 520; // 280-800 Hz turbine whistle
+      const rotorFreq = 18 + normRpm * 24 + Math.sin(now * 26) * 2.2;
+      const turbineFreq = 260 + normRpm * 520;
 
-      const targetGain = 0.22 + normRpm * 0.22;
-      this.engineGain.gain.setTargetAtTime(this.isMuted ? 0 : targetGain, this.ctx.currentTime, 0.05);
-      this.engineOsc.frequency.setTargetAtTime(turbineFreq, this.ctx.currentTime, 0.05);
-      this.engineSubOsc.frequency.setTargetAtTime(rotorFreq, this.ctx.currentTime, 0.05);
+      const targetGain = 0.20 + normRpm * 0.22;
+      this.engineGain.gain.setTargetAtTime(this.isMuted ? 0 : targetGain, now, 0.05);
+      this.engineOsc.frequency.setTargetAtTime(turbineFreq, now, 0.05);
+      this.engineSubOsc.frequency.setTargetAtTime(rotorFreq, now, 0.05);
+      this.engineFilter.frequency.setTargetAtTime(420 + normRpm * 900, now, 0.06);
     } else if (vehicleType === 'bike') {
       // Kawasaki Ninja High-Pitch Supercharged Inline-4 (up to 14,000 RPM)
       const normRpm = Math.max(0.08, Math.min(1.0, (rpm - 1100) / 12900));
-      const targetFreq = 75 + normRpm * 380 + Math.sin(this.ctx.currentTime * 32) * 3.0;
-      const targetGain = 0.16 + normRpm * 0.18;
+      const targetFreq = 78 + normRpm * 390 + Math.sin(now * 34) * 3.0;
+      const targetGain = (0.14 + normRpm * 0.20) * loadBoost;
 
-      this.engineGain.gain.setTargetAtTime(this.isMuted ? 0 : targetGain, this.ctx.currentTime, 0.04);
-      this.engineOsc.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.04);
-      this.engineSubOsc.frequency.setTargetAtTime(targetFreq * 0.5, this.ctx.currentTime, 0.04);
+      this.engineGain.gain.setTargetAtTime(this.isMuted ? 0 : Math.min(0.42, targetGain), now, 0.04);
+      this.engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.04);
+      this.engineSubOsc.frequency.setTargetAtTime(targetFreq * 0.5, now, 0.04);
+      this.engineFilter.frequency.setTargetAtTime(450 + normRpm * 1600, now, 0.05);
     } else if (vehicleType === 'boat') {
-      // Twin Inboard Marine V8 Yacht Turbo-Diesel with Deep Hydro-Resonance (up to 5,500 RPM)
+      // Twin Inboard Marine V8 Yacht Turbo-Diesel with Deep Hydro-Resonance
       const normRpm = Math.max(0.12, Math.min(1.0, (rpm - 600) / 4900));
-      const targetFreq = 32 + normRpm * 105 + Math.sin(this.ctx.currentTime * 12) * 2.8;
-      const targetGain = 0.18 + normRpm * 0.16;
+      const targetFreq = 32 + normRpm * 105 + Math.sin(now * 12) * 2.8;
+      const targetGain = (0.16 + normRpm * 0.16) * loadBoost;
 
-      this.engineGain.gain.setTargetAtTime(this.isMuted ? 0 : targetGain, this.ctx.currentTime, 0.05);
-      this.engineOsc.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.05);
-      this.engineSubOsc.frequency.setTargetAtTime(targetFreq * 0.5, this.ctx.currentTime, 0.05);
+      this.engineGain.gain.setTargetAtTime(this.isMuted ? 0 : Math.min(0.38, targetGain), now, 0.05);
+      this.engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.05);
+      this.engineSubOsc.frequency.setTargetAtTime(targetFreq * 0.5, now, 0.05);
+      this.engineFilter.frequency.setTargetAtTime(240 + normRpm * 520, now, 0.06);
     } else {
-      // Realistic V8 / Electric Rover Engine RPM & Multi-Harmonic Pitch
-      const normRpm = Math.max(0.1, Math.min(1.0, (rpm - 800) / 6400));
-      const targetFreq = 38 + normRpm * 145 + Math.sin(this.ctx.currentTime * 18) * 1.5;
-      const targetGain = 0.14 + normRpm * 0.16;
+      // BMW M5 Twin-Turbo V8 Engine Rumble & Dynamic Exhaust Cutoff Filter
+      const normRpm = Math.max(0.08, Math.min(1.0, (rpm - 800) / 6400));
+      const targetFreq = 42 + normRpm * 165 + Math.sin(now * 22) * 2.0;
+      // Quiet idle purr when parked, bold twin-turbo roar under throttle/speed
+      const movingFactor = speedKmh > 2 || isThrottleActive ? 1.0 : 0.45;
+      const targetGain = (0.13 + normRpm * 0.21) * loadBoost * movingFactor;
 
-      this.engineGain.gain.setTargetAtTime(this.isMuted ? 0 : targetGain, this.ctx.currentTime, 0.06);
-      this.engineOsc.frequency.setTargetAtTime(targetFreq, this.ctx.currentTime, 0.05);
-      this.engineSubOsc.frequency.setTargetAtTime(targetFreq * 0.5, this.ctx.currentTime, 0.05);
+      this.engineGain.gain.setTargetAtTime(this.isMuted ? 0 : Math.min(0.42, targetGain), now, 0.05);
+      this.engineOsc.frequency.setTargetAtTime(targetFreq, now, 0.04);
+      this.engineSubOsc.frequency.setTargetAtTime(targetFreq * 0.5, now, 0.04);
+      this.engineFilter.frequency.setTargetAtTime(260 + normRpm * (isThrottleActive ? 1450 : 900), now, 0.05);
     }
 
-    // Wind roar at speeds > 40 km/h
+    // Wind roar at speeds > 45 km/h (strictly while driving)
     if (this.windGain) {
-      const windTarget = speedKmh > 40 ? Math.min(0.24, (speedKmh - 40) / 240) : 0;
-      this.windGain.gain.setTargetAtTime(this.isMuted ? 0 : windTarget, this.ctx.currentTime, 0.15);
+      const windTarget = speedKmh > 45 ? Math.min(0.24, (speedKmh - 45) / 260) : 0;
+      this.windGain.gain.setTargetAtTime(this.isMuted ? 0 : windTarget, now, 0.14);
     }
   }
 
@@ -310,11 +351,13 @@ class ProceduralGameAudio {
     osc2.stop(now + 0.35);
   }
 
-  // Tire skid / drift
+  // Tire skid / drift (throttled so sustained drifts sound crisp without audio spam)
   public playTireSkid() {
     this.initCtx();
     if (!this.ctx || !this.masterGain || this.isMuted) return;
     const now = this.ctx.currentTime;
+    if (now - this.lastSkidTime < 0.22) return;
+    this.lastSkidTime = now;
 
     const bufferSize = this.ctx.sampleRate * 0.25;
     const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);

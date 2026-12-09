@@ -5,12 +5,13 @@
 
 import React, { useState } from 'react';
 import { MapBlip, PlayerStats } from '../types';
-import { X, Navigation, LocateFixed, FastForward, Compass, Shield } from 'lucide-react';
+import { X, Navigation, LocateFixed, FastForward, Compass, Shield, Power } from 'lucide-react';
 import { gameAudio } from '../audio/soundEngine';
 
 interface GTAPauseMapProps {
   isOpen: boolean;
   onClose: () => void;
+  onExitGame?: () => void;
   playerX: number;
   playerZ: number;
   playerHeading: number;
@@ -24,6 +25,7 @@ interface GTAPauseMapProps {
 export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
   isOpen,
   onClose,
+  onExitGame,
   playerX,
   playerZ,
   playerHeading,
@@ -33,16 +35,18 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
   onTeleportPlayer,
   stats
 }) => {
-  const [zoomLevel, setZoomLevel] = useState<number>(1.0);
   const [selectedBlip, setSelectedBlip] = useState<MapBlip | null>(null);
 
   if (!isOpen) return null;
 
-  // Coordinate mapping: World (-150 to 150) -> SVG viewbox (0 to 1000)
+  // Coordinate mapping: City Core (-160..160) -> SVG (100..900), smoothly clamped to [40..960] for extended East 100km Valley
   const worldToMap = (wx: number, wz: number) => {
-    const mx = ((wx + 160) / 320) * 800 + 100;
-    const my = ((wz + 160) / 320) * 800 + 100;
-    return { x: mx, y: my };
+    const rawMx = ((wx + 160) / 320) * 800 + 100;
+    const rawMy = ((wz + 160) / 320) * 800 + 100;
+    return {
+      x: Math.max(40, Math.min(955, rawMx)),
+      y: Math.max(40, Math.min(960, rawMy))
+    };
   };
 
   const mapToWorld = (mx: number, my: number) => {
@@ -98,14 +102,24 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
           </nav>
         </div>
 
-        {/* Player Cash & Wanted Stars */}
-        <div className="flex items-center gap-6">
+        {/* Player Cash, Stop/Exit Game & Close */}
+        <div className="flex items-center gap-4">
           <div className="text-emerald-400 font-mono font-bold text-base tracking-wide">
             ${stats.cash.toLocaleString()}
           </div>
+          {onExitGame && (
+            <button
+              onClick={onExitGame}
+              className="px-3 py-1.5 rounded-lg bg-rose-600/90 hover:bg-rose-500 border border-rose-400/50 text-white font-bold text-xs tracking-wider uppercase flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Stop Game & Return to Title Screen"
+            >
+              <Power className="w-3.5 h-3.5" />
+              <span>EXIT GAME</span>
+            </button>
+          )}
           <button
             onClick={onClose}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors"
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors cursor-pointer"
             title="Return to Game [ESC / M]"
           >
             <X className="w-5 h-5" />
@@ -200,6 +214,14 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
 
             {/* Mountain switchback road */}
             <path d="M 620 380 Q 720 350 750 300" stroke="#475569" strokeWidth="10" fill="none" />
+
+            {/* East Access Highway -> Extended Parkland & 100+ KM Grand Racing Circuit */}
+            <line x1="615" y1="505" x2="960" y2="505" stroke="#475569" strokeWidth="14" strokeLinecap="round" />
+            <line x1="615" y1="505" x2="960" y2="505" stroke="#f43f5e" strokeWidth="2.5" strokeDasharray="10 8" />
+            <rect x="820" y="455" width="168" height="34" rx="6" fill="rgba(15,23,42,0.88)" stroke="#f43f5e" strokeWidth="1.5" />
+            <text x="904" y="476" textAnchor="middle" fill="#fda4af" fontSize="11" fontWeight="bold">
+              EAST: 100KM CIRCUIT →
+            </text>
 
             {/* Marina Pier extending into the sea */}
             <rect x="230" y="600" width="110" height="35" fill="#78350f" rx="4" />

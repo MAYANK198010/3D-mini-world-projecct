@@ -4,6 +4,7 @@
  */
 
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MapBlip } from '../types';
 import {
   createRealisticAsphaltTexture,
@@ -11,6 +12,7 @@ import {
   createRealisticGrassTexture,
   createBuildingFacadeTexture
 } from '../utils/proceduralTextures';
+import { buildGrandRacingTrack, RaceTrackData } from './raceTrack';
 
 export interface InteractiveDoor {
   id: string;
@@ -49,6 +51,16 @@ export interface WorldProps {
   walkableSurfaces: WalkableSurface[];
   updateWaves?: (time: number, delta: number) => void;
   updateFish?: (time: number, delta: number) => void;
+  updateSeaAtmosphere?: (
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    skyZenith: THREE.Color,
+    skyHorizon: THREE.Color,
+    fogColor: THREE.Color,
+    fogDensity: number,
+    ambientLevel: number
+  ) => void;
+  raceTrack?: RaceTrackData;
 }
 
 export interface DriveableVehicle {
@@ -60,7 +72,7 @@ export interface DriveableVehicle {
   frontLeftSteerPivot?: THREE.Group;
   frontRightSteerPivot?: THREE.Group;
   forkPivot?: THREE.Group;
-  wheels: THREE.Mesh[];
+  wheels: THREE.Object3D[];
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   heading: number; // radians
@@ -74,6 +86,8 @@ export interface DriveableVehicle {
   suspensionPitch: number;
   suspensionRoll: number;
   suspensionBounce: number;
+  terrainPitch?: number;
+  terrainRoll?: number;
   gear: string;
   rpm: number;
   driftSlip: number;
@@ -324,20 +338,25 @@ export function getWaveHeight(x: number, z: number, time: number): number {
   return w1 + w2 + w3;
 }
 
-// Topographical Island Elevation Generator (Landmass island completely surrounded by Endless Ocean)
-export function getTerrainElevation(x: number, z: number): number {
-  // Island Outer Shorelines:
-  // West coast: x = -68
-  // East coast: x = 160
-  // North coast: z = -190
-  // South coast: z = 200
+// Shared Coastline Distance Function for City Island + Extended Eastern Parkland & 100km Racing Valley
+// Coastline: West ocean/marina coast stays at x = -68; opposite East side extends to x = 6600 (z: -2800..2800)
+export function getDistanceOutsideCoast(x: number, z: number): number {
+  // Rect 1: Original City, Safehouse & Marina Coastal Zone (x: -68..160, z: -190..200)
+  const dx1 = Math.max(0, -68 - x, x - 160);
+  const dz1 = Math.max(0, -190 - z, z - 200);
+  const d1 = Math.max(dx1, dz1);
 
-  // Calculate distance beyond the island coastline into the surrounding endless sea
-  let distOutsideCoast = 0;
-  if (x < -68) distOutsideCoast = Math.max(distOutsideCoast, -68 - x);
-  if (x > 160) distOutsideCoast = Math.max(distOutsideCoast, x - 160);
-  if (z < -190) distOutsideCoast = Math.max(distOutsideCoast, -190 - z);
-  if (z > 200) distOutsideCoast = Math.max(distOutsideCoast, z - 200);
+  // Rect 2: Extended Eastern Parkland & 100+ KM Racing Valley (x: 150..6600, z: -2800..2800)
+  const dx2 = Math.max(0, 150 - x, x - 6600);
+  const dz2 = Math.max(0, -2800 - z, z - 2800);
+  const d2 = Math.max(dx2, dz2);
+
+  return Math.min(d1, d2);
+}
+
+// Topographical Island Elevation Generator (City Coast + Mountain + Extended Eastern 100km Racing Valley)
+export function getTerrainElevation(x: number, z: number): number {
+  const distOutsideCoast = getDistanceOutsideCoast(x, z);
 
   // If outside island perimeter: Submerged seabed in the Endless Sea
   if (distOutsideCoast > 0) {
@@ -356,6 +375,13 @@ export function getTerrainElevation(x: number, z: number): number {
     return 0.2;
   }
 
+  // 1B. Flat East Highway Corridor & 100km Track Start/Finish Paddock (x: 56..305, z: -45..50)
+  if (x > 56 && x <= 305 && z >= -45 && z <= 50) {
+    // Smooth blend from city elevation (0.2m) to racing paddock (0.4m)
+    const t = Math.min(1, (x - 56) / 60);
+    return 0.2 + t * 0.2;
+  }
+
   // 2. Safehouse Estate Plateau (x: -20 to 38, z: 52 to 102) - Level 3.2m elevation
   if (x >= -20 && x <= 38 && z >= 52 && z <= 102) {
     return 3.2;
@@ -367,38 +393,52 @@ export function getTerrainElevation(x: number, z: number): number {
     return 0.2 + t * 3.0;
   }
 
-  // 3. Mount Chiliad / Eastern Mountain Ridge (x > 35, z < 40)
-  if (x > 35 && z < 40) {
-    const distFromPeak = Math.hypot(x - 90, z - (-50));
-    if (distFromPeak < 85) {
-      return Math.max(0.2, (85 - distFromPeak) * 0.38 + Math.sin(x * 0.2) * 1.5);
+  // 3. Mount Chiliad / Scenic Mountain Peak (x: 35..175, z: -135..35) — smooth drivable climb & descent!
+  if (x > 35 && x < 175 && z > -135 && z < 35) {
+    const distFromPeak = Math.hypot(x - 95, z - (-55));
+    if (distFromPeak < 78) {
+      // Smooth cosine dome mountain peak (~27m summit) ideal for car & human mountain climbing
+      const u = 1.0 - distFromPeak / 78;
+      const dome = Math.sin(u * Math.PI * 0.5);
+      return 0.2 + dome * dome * 26.8;
     }
   }
 
-  // 4. Safehouse Hill Slopes
-  if (z > 50 && z <= 110 && x > -25) {
+  // 4. Extended Eastern Parkland & 100+ KM Grand Racing Valley (x > 160)
+  if (x > 160) {
+    // Smooth gently rolling motorsport parkland hills & alpine crests (0.4m to ~14m)
+    // Taper gently to 0.4m near paddock (x < 320) and near outer coastline edges
+    const paddockFade = Math.min(1, Math.max(0, (x - 280) / 240));
+    const edgeDist = Math.min(6600 - x, 2800 - Math.abs(z));
+    const coastFade = Math.min(1, Math.max(0, edgeDist / 160));
+    const rollingHills =
+      (Math.sin(x * 0.0022) * Math.cos(z * 0.0026) * 0.5 + 0.5) * 11.5 +
+      (Math.sin(x * 0.0055 + z * 0.0045) * 0.5 + 0.5) * 4.2;
+    return 0.4 + rollingHills * paddockFade * coastFade;
+  }
+
+  // 5. Safehouse Hill Slopes
+  if (z > 50 && z <= 110 && x > -25 && x <= 160) {
     return 3.2;
   }
 
-  // 4. Northern Forest Valley (z < -100 to -190)
+  // 6. Northern Park Valley (z < -100 to -190, x <= 160)
   if (z < -100) {
     const depth = Math.abs(z + 100);
     const coastProximity = Math.max(0, 1.0 - (Math.abs(z) - 100) / 90);
-    return 0.2 + (depth * 0.04 + Math.sin(x * 0.035) * 2.2 + Math.cos(z * 0.03) * 1.6) * coastProximity;
+    return 0.2 + (depth * 0.03 + Math.sin(x * 0.03) * 1.4 + Math.cos(z * 0.03) * 1.2) * coastProximity;
   }
 
-  // 5. Southern Redwood Highlands (z > 110 to 200)
+  // 7. Southern Park Highlands (z > 110 to 200, x <= 160)
   if (z > 110) {
     const depth = z - 110;
     const coastProximity = Math.max(0, 1.0 - (z - 110) / 90);
-    return 3.2 + (depth * 0.035 + Math.sin(x * 0.03) * 2.2 + Math.cos(z * 0.035) * 1.8) * coastProximity;
+    return 3.2 + (depth * 0.025 + Math.sin(x * 0.03) * 1.4 + Math.cos(z * 0.035) * 1.2) * coastProximity;
   }
 
-  // 6. East Mountain Foothills (x > 35 to 160)
+  // 8. Smooth Transition Foothills connecting City East Edge to Extended Parkland (x: 35..160)
   if (x > 35) {
-    const depth = x - 35;
-    const coastProximity = Math.max(0, 1.0 - (x - 35) / 125);
-    return 0.2 + (depth * 0.055 + Math.sin(x * 0.04) * 2.2 + Math.cos(z * 0.04) * 1.8) * coastProximity;
+    return 0.2 + Math.max(0, Math.sin(x * 0.025) * Math.cos(z * 0.025)) * 1.2;
   }
 
   return 0.2;
@@ -416,87 +456,272 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
   const doors: InteractiveDoor[] = [];
   const walkableSurfaces: WalkableSurface[] = [];
 
-  // 1. Island Landmass Grass & Forest Ground Plane (800m x 800m)
-  const terrainGeo = new THREE.PlaneGeometry(800, 800, 120, 120);
+  // 1A. City, Marina & Mountain High-Detail Terrain Plane (560m x 560m centered near city)
+  const terrainGeo = new THREE.PlaneGeometry(560, 560, 110, 110);
   terrainGeo.rotateX(-Math.PI / 2);
   const pos = terrainGeo.attributes.position;
 
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const z = pos.getZ(i);
-    pos.setY(i, getTerrainElevation(x, z));
+    const wx = pos.getX(i) + 10;
+    const wz = pos.getZ(i) + 5;
+    // Tuck terrain slightly beneath extended parkland past x > 165 to prevent any seam overlap
+    const elev = wx > 168 ? getTerrainElevation(wx, wz) - 0.35 : getTerrainElevation(wx, wz);
+    pos.setY(i, elev);
   }
   terrainGeo.computeVertexNormals();
 
   const grassTexture = createRealisticGrassTexture();
-  grassTexture.repeat.set(80, 80);
+  grassTexture.repeat.set(60, 60);
   grassTexture.wrapS = THREE.RepeatWrapping;
   grassTexture.wrapT = THREE.RepeatWrapping;
 
   const terrainMat = new THREE.MeshStandardMaterial({
     map: grassTexture,
-    roughness: 0.82,
+    roughness: 0.84,
     metalness: 0.04
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
+  terrainMesh.position.set(10, 0, 5);
   terrainMesh.receiveShadow = true;
   worldGroup.add(terrainMesh);
 
-  // 2. Realistic 3D Ocean Waves & Endless Sea
-  // (A) Interactive 3D Wave Surface Mesh (vertices dynamically displaced in tick loop)
-  const waveWaterGeo = new THREE.PlaneGeometry(900, 900, 75, 75);
-  waveWaterGeo.rotateX(-Math.PI / 2);
-  const waveWaterMat = new THREE.MeshStandardMaterial({
-    color: 0x0284c7,
-    roughness: 0.07,
-    metalness: 0.82,
-    transparent: true,
-    opacity: 0.92
+  // 1B. Extended Eastern Parkland & 100+ KM Grand Racing Valley Terrain (x: 150..6660, z: -2860..2860)
+  const extWidth = 6560;
+  const extDepth = 5760;
+  const extCenterX = 150 + extWidth * 0.5;
+  const extTerrainGeo = new THREE.PlaneGeometry(extWidth, extDepth, 140, 130);
+  extTerrainGeo.rotateX(-Math.PI / 2);
+  const extPos = extTerrainGeo.attributes.position;
+
+  for (let i = 0; i < extPos.count; i++) {
+    const wx = extPos.getX(i) + extCenterX;
+    const wz = extPos.getZ(i);
+    extPos.setY(i, getTerrainElevation(wx, wz));
+  }
+  extTerrainGeo.computeVertexNormals();
+
+  const parkGrassTex = grassTexture.clone();
+  parkGrassTex.repeat.set(320, 280);
+  parkGrassTex.wrapS = THREE.RepeatWrapping;
+  parkGrassTex.wrapT = THREE.RepeatWrapping;
+  parkGrassTex.needsUpdate = true;
+
+  const extTerrainMat = new THREE.MeshStandardMaterial({
+    map: parkGrassTex,
+    color: 0xb7e4b0,
+    roughness: 0.86,
+    metalness: 0.02
   });
-  const waveWaterMesh = new THREE.Mesh(waveWaterGeo, waveWaterMat);
-  waveWaterMesh.position.set(45, 0, 5);
-  waveWaterMesh.receiveShadow = true;
-  worldGroup.add(waveWaterMesh);
+  const extTerrainMesh = new THREE.Mesh(extTerrainGeo, extTerrainMat);
+  extTerrainMesh.position.set(extCenterX, 0, 0);
+  extTerrainMesh.receiveShadow = true;
+  worldGroup.add(extTerrainMesh);
 
-  // (B) Vast Endless Sea Horizon Plane (stretching 4,500m to the horizon in 360°)
-  const endlessOceanGeo = new THREE.PlaneGeometry(4500, 4500, 16, 16);
-  endlessOceanGeo.rotateX(-Math.PI / 2);
-  const endlessOceanMat = new THREE.MeshStandardMaterial({
-    color: 0x041e3a,
-    roughness: 0.12,
-    metalness: 0.78,
-    transparent: true,
-    opacity: 0.96
-  });
-  const endlessOcean = new THREE.Mesh(endlessOceanGeo, endlessOceanMat);
-  endlessOcean.position.set(0, -0.05, 0);
-  worldGroup.add(endlessOcean);
-
-  // Dynamic Wave Animation Callback with Island Land Exclusion (Prevents water clipping through roads & floors)
-  const updateWaves = (time: number, _delta: number) => {
-    const wavePos = waveWaterGeo.attributes.position;
-    for (let i = 0; i < wavePos.count; i++) {
-      const wx = wavePos.getX(i) + 45;
-      const wz = wavePos.getZ(i) + 5;
-      const terrY = getTerrainElevation(wx, wz);
-
-      if (terrY >= 0.15) {
-        // Drop water vertex deep beneath dry land so it NEVER overlaps or clips roads or building floors
-        wavePos.setY(i, -3.5);
-      } else if (terrY > -0.6) {
-        // Gentle shoreline surf: stay beneath sand edge
-        const shoreBlend = Math.max(0, -terrY / 0.6);
-        wavePos.setY(i, getWaveHeight(wx, wz, time) * 0.25 * shoreBlend - 0.15);
-      } else {
-        // Open endless ocean: full 3D animated swell
-        wavePos.setY(i, getWaveHeight(wx, wz, time));
-      }
-    }
-    wavePos.needsUpdate = true;
-    waveWaterGeo.computeVertexNormals();
+  // 2. Realistic GPU-Accelerated 3D Ocean Waves, Shoreline Surf Foam & Endless Sea
+  const seaUniforms = {
+    uTime: { value: 0 },
+    uSunDir: { value: new THREE.Vector3(0.4, 0.85, 0.3).normalize() },
+    uSunColor: { value: new THREE.Color(0xfff4d6) },
+    uSkyZenith: { value: new THREE.Color(0x2b6cb0) },
+    uSkyHorizon: { value: new THREE.Color(0x9bc4e2) },
+    uFogColor: { value: new THREE.Color(0x9bc4e2) },
+    uFogDensity: { value: 0.0019 },
+    uAmbientLevel: { value: 1.0 }
   };
 
-  // (C) Golden Sandy Beaches Encompassing Island Shorelines (Zero Z-Fighting)
+  const seaVertexShader = /* glsl */ `
+    uniform float uTime;
+    varying vec3 vWorldPos;
+    varying float vCoastDist;
+    varying float vWaveHeight;
+
+    float computeWave(vec2 p, float t) {
+      float w1 = sin(p.x * 0.042 + t * 1.7) * cos(p.y * 0.035 + t * 1.3) * 0.35;
+      float w2 = sin(p.x * 0.085 - p.y * 0.065 + t * 2.4) * 0.16;
+      float w3 = cos((p.x + p.y) * 0.11 - t * 3.1) * 0.08;
+      return w1 + w2 + w3;
+    }
+
+    void main() {
+      vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+      float baseY = modelMatrix[3].y;
+
+      // Exact match to getDistanceOutsideCoast(): City Rect1 union Extended Eastern Valley Rect2
+      float dX1 = max(max(-68.0 - worldPosition.x, worldPosition.x - 160.0), 0.0);
+      float dZ1 = max(max(-190.0 - worldPosition.z, worldPosition.z - 200.0), 0.0);
+      float d1 = max(dX1, dZ1);
+
+      float dX2 = max(max(150.0 - worldPosition.x, worldPosition.x - 6600.0), 0.0);
+      float dZ2 = max(max(-2800.0 - worldPosition.z, worldPosition.z - 2800.0), 0.0);
+      float d2 = max(dX2, dZ2);
+
+      float coastDist = min(d1, d2);
+      vCoastDist = coastDist;
+
+      // Keep outer horizon plane tucked below inner detailed 900x900 wave mesh to prevent any Z-fighting
+      float insideNearBox = step(abs(worldPosition.x - 45.0), 445.0) * step(abs(worldPosition.z - 5.0), 445.0);
+      float isOuterPlane = step(0.05, -baseY);
+
+      float wave = 0.0;
+      if (coastDist <= 0.5) {
+        // Keep sea surface tucked beneath dry land so roads & interiors stay completely dry
+        worldPosition.y = -3.8;
+      } else if (isOuterPlane > 0.5 && insideNearBox > 0.5) {
+        worldPosition.y = -3.8;
+      } else {
+        float shoreBlend = smoothstep(1.0, 18.0, coastDist);
+        wave = computeWave(worldPosition.xz, uTime) * mix(0.18, 1.0, shoreBlend);
+        worldPosition.y = mix(-0.18, 0.0, shoreBlend) + wave;
+      }
+
+      vWaveHeight = wave;
+      vWorldPos = worldPosition.xyz;
+      gl_Position = projectionMatrix * viewMatrix * worldPosition;
+    }
+  `;
+
+  const seaFragmentShader = /* glsl */ `
+    uniform float uTime;
+    uniform vec3 uSunDir;
+    uniform vec3 uSunColor;
+    uniform vec3 uSkyZenith;
+    uniform vec3 uSkyHorizon;
+    uniform vec3 uFogColor;
+    uniform float uFogDensity;
+    uniform float uAmbientLevel;
+
+    varying vec3 vWorldPos;
+    varying float vCoastDist;
+    varying float vWaveHeight;
+
+    // Multi-octave ocean wave height for crisp analytic normals & wind ripples
+    float seaHeightDetail(vec2 p, float t, float distFade) {
+      float h = 0.0;
+      h += sin(p.x * 0.042 + t * 1.7) * cos(p.y * 0.035 + t * 1.3) * 0.35;
+      h += sin(p.x * 0.085 - p.y * 0.065 + t * 2.4) * 0.16;
+      h += cos((p.x + p.y) * 0.11 - t * 3.1) * 0.08;
+      // High-frequency wind capillary ripples (faded gently with distance to prevent aliasing)
+      float micro = sin(p.x * 0.42 + p.y * 0.27 + t * 3.3) * 0.032
+                  + cos(p.x * 0.71 - p.y * 0.58 - t * 4.1) * 0.022
+                  + sin(p.x * 1.35 + p.y * 1.12 + t * 5.2) * 0.011;
+      return h + micro * distFade;
+    }
+
+    void main() {
+      if (vCoastDist <= 0.25) discard;
+
+      vec3 toCam = cameraPosition - vWorldPos;
+      float camDist = length(toCam);
+      vec3 V = toCam / max(camDist, 0.001);
+
+      // Analytic surface normal from central finite differences
+      float distFade = 1.0 - smoothstep(40.0, 260.0, camDist);
+      float eps = mix(0.28, 1.4, smoothstep(20.0, 320.0, camDist));
+      float hL = seaHeightDetail(vWorldPos.xz - vec2(eps, 0.0), uTime, distFade);
+      float hR = seaHeightDetail(vWorldPos.xz + vec2(eps, 0.0), uTime, distFade);
+      float hD = seaHeightDetail(vWorldPos.xz - vec2(0.0, eps), uTime, distFade);
+      float hU = seaHeightDetail(vWorldPos.xz + vec2(0.0, eps), uTime, distFade);
+      vec3 N = normalize(vec3((hL - hR) / (2.0 * eps), 1.0, (hD - hU) / (2.0 * eps)));
+
+      // Coastal depth gradient: turquoise shallows -> sapphire shelf -> deep oceanic navy
+      float shallowT = smoothstep(1.5, 26.0, vCoastDist);
+      float deepT = smoothstep(24.0, 145.0, vCoastDist);
+      vec3 shallowColor = vec3(0.05, 0.46, 0.52);
+      vec3 midColor = vec3(0.02, 0.22, 0.36);
+      vec3 deepColor = vec3(0.01, 0.09, 0.19);
+      vec3 waterBase = mix(shallowColor, midColor, shallowT);
+      waterBase = mix(waterBase, deepColor, deepT);
+
+      // Subsurface wave-crest scatter when light passes through sunlit swell
+      vec3 L = normalize(uSunDir);
+      float sss = pow(max(0.0, dot(V, -L + N * 0.45)), 3.0) * max(0.0, vWaveHeight + 0.25);
+      waterBase += vec3(0.04, 0.32, 0.38) * sss * uSunColor * (0.4 + 0.6 * uAmbientLevel);
+
+      // Modulate water absorption by diurnal ambient brightness
+      vec3 diffuseWater = waterBase * (0.18 + 0.85 * uAmbientLevel) * mix(vec3(0.35, 0.45, 0.65), vec3(1.0), uAmbientLevel);
+
+      // Physically-based Schlick Fresnel sky reflection
+      float NdotV = max(dot(N, V), 0.0);
+      float fresnel = 0.04 + 0.92 * pow(1.0 - NdotV, 4.2);
+      vec3 R = reflect(-V, N);
+      float skyGrad = smoothstep(0.0, 0.55, max(R.y, 0.0));
+      vec3 reflectedSky = mix(uSkyHorizon, uSkyZenith, skyGrad);
+
+      vec3 color = mix(diffuseWater, reflectedSky, clamp(fresnel * 0.88, 0.06, 0.92));
+
+      // Dual-lobe sparkling Sun / Moon specular path across waves
+      vec3 H = normalize(L + V);
+      float NdotH = max(dot(N, H), 0.0);
+      float specBroad = pow(NdotH, 42.0) * 0.42;
+      float specGlint = pow(NdotH, 320.0) * 2.1;
+      color += uSunColor * (specBroad + specGlint) * (0.28 + 0.72 * max(L.y, 0.08));
+
+      // Animated white coastal surf foam bands & subtle open-sea wave crest whitecaps
+      float surfWave = sin(vCoastDist * 0.85 - uTime * 2.4 + sin(vWorldPos.x * 0.14 + vWorldPos.z * 0.14) * 1.8);
+      float shoreFoam = (1.0 - smoothstep(1.2, 14.5, vCoastDist)) * smoothstep(0.15, 0.85, surfWave) * 0.78;
+      float edgeFoam = (1.0 - smoothstep(0.5, 4.2, vCoastDist)) * 0.55;
+      float crestNoise = sin(vWorldPos.x * 0.55 + uTime * 1.9) * cos(vWorldPos.z * 0.52 - uTime * 1.6);
+      float crestFoam = smoothstep(0.32, 0.54, vWaveHeight + crestNoise * 0.06) * smoothstep(15.0, 45.0, vCoastDist) * 0.35;
+      float foamAmount = clamp(shoreFoam + edgeFoam + crestFoam, 0.0, 0.9);
+      vec3 foamColor = mix(vec3(0.45, 0.55, 0.68), vec3(0.96, 0.98, 1.0), uAmbientLevel) * (0.35 + 0.65 * uAmbientLevel);
+      color = mix(color, foamColor, foamAmount);
+
+      // Exact exponential FogExp2 atmospheric blending into horizon sky
+      float fogFactor = 1.0 - exp(-uFogDensity * uFogDensity * camDist * camDist);
+      color = mix(color, uFogColor, clamp(fogFactor, 0.0, 1.0));
+
+      // Gentle shoreline transparency fade right at the wet sand edge
+      float alpha = smoothstep(0.25, 3.2, vCoastDist);
+      gl_FragColor = vec4(color, mix(0.84, 0.98, alpha));
+    }
+  `;
+
+  const seaShaderMat = new THREE.ShaderMaterial({
+    uniforms: seaUniforms,
+    vertexShader: seaVertexShader,
+    fragmentShader: seaFragmentShader,
+    transparent: true,
+    depthWrite: true
+  });
+
+  // (A) Detailed 3D Coastal & Near-Ocean Wave Surface Mesh (900m x 900m around island)
+  const waveWaterGeo = new THREE.PlaneGeometry(900, 900, 96, 96);
+  waveWaterGeo.rotateX(-Math.PI / 2);
+  const waveWaterMesh = new THREE.Mesh(waveWaterGeo, seaShaderMat);
+  waveWaterMesh.position.set(45, 0, 5);
+  worldGroup.add(waveWaterMesh);
+
+  // (B) Vast Endless Sea Horizon Plane (stretching 18,000m around the entire expanded peninsula)
+  const endlessOceanGeo = new THREE.PlaneGeometry(18000, 18000, 48, 48);
+  endlessOceanGeo.rotateX(-Math.PI / 2);
+  const endlessOcean = new THREE.Mesh(endlessOceanGeo, seaShaderMat);
+  endlessOcean.position.set(3000, -0.22, 0);
+  worldGroup.add(endlessOcean);
+
+  // Zero-overhead GPU Wave Animation Callback (single uniform update per frame!)
+  const updateWaves = (time: number, _delta: number) => {
+    seaUniforms.uTime.value = time;
+  };
+
+  const updateSeaAtmosphere = (
+    sunDir: THREE.Vector3,
+    sunColor: THREE.Color,
+    skyZenith: THREE.Color,
+    skyHorizon: THREE.Color,
+    fogColor: THREE.Color,
+    fogDensity: number,
+    ambientLevel: number
+  ) => {
+    seaUniforms.uSunDir.value.copy(sunDir).normalize();
+    seaUniforms.uSunColor.value.copy(sunColor);
+    seaUniforms.uSkyZenith.value.copy(skyZenith);
+    seaUniforms.uSkyHorizon.value.copy(skyHorizon);
+    seaUniforms.uFogColor.value.copy(fogColor);
+    seaUniforms.uFogDensity.value = fogDensity;
+    seaUniforms.uAmbientLevel.value = ambientLevel;
+  };
+
+  // (C) Golden Sandy Beaches Encompassing Island Ocean Shorelines (Zero Z-Fighting)
   const beachMat = new THREE.MeshStandardMaterial({
     color: 0xd4bc8b,
     roughness: 0.95,
@@ -505,32 +730,32 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
     polygonOffsetUnits: -1
   });
 
-  // West Coast Beach
+  // West Coast Beach (facing Ocean Marina & Submarine Sea)
   const westBeachGeo = new THREE.PlaneGeometry(28, 440);
   westBeachGeo.rotateX(-Math.PI / 2);
   const westBeach = new THREE.Mesh(westBeachGeo, beachMat);
   westBeach.position.set(-68, 0.06, 5);
   worldGroup.add(westBeach);
 
-  // North Coast Beach
+  // North Coast Beach (City Zone)
   const northBeachGeo = new THREE.PlaneGeometry(240, 24);
   northBeachGeo.rotateX(-Math.PI / 2);
   const northBeach = new THREE.Mesh(northBeachGeo, beachMat);
   northBeach.position.set(45, 0.06, -190);
   worldGroup.add(northBeach);
 
-  // South Coast Beach
+  // South Coast Beach (City Zone)
   const southBeachGeo = new THREE.PlaneGeometry(240, 24);
   southBeachGeo.rotateX(-Math.PI / 2);
   const southBeach = new THREE.Mesh(southBeachGeo, beachMat);
   southBeach.position.set(45, 0.06, 200);
   worldGroup.add(southBeach);
 
-  // East Coast Beach
-  const eastBeachGeo = new THREE.PlaneGeometry(24, 440);
+  // Far East Coast Beach (at the far eastern edge of the new 100km Racing Peninsula, x = 6600)
+  const eastBeachGeo = new THREE.PlaneGeometry(34, 5600);
   eastBeachGeo.rotateX(-Math.PI / 2);
   const eastBeach = new THREE.Mesh(eastBeachGeo, beachMat);
-  eastBeach.position.set(160, 0.06, 5);
+  eastBeach.position.set(6600, 0.06, 0);
   worldGroup.add(eastBeach);
 
   // (D) 3D Animated Schools of Swimming Fish ("fishs") in the Sea
@@ -1350,9 +1575,12 @@ function buildEnterableInfrastructureBuilding(
     wallAccentMat
   });
 
-  const infraLight = new THREE.PointLight(theme.accentColor, 2.6, 14);
-  infraLight.position.set(-5.8, 3.2, -1.0);
-  root.add(infraLight);
+  const infraFixture = new THREE.Mesh(
+    new THREE.BoxGeometry(2.2, 0.12, 0.6),
+    new THREE.MeshBasicMaterial({ color: theme.accentColor })
+  );
+  infraFixture.position.set(-5.8, 3.65, -1.0);
+  root.add(infraFixture);
 
   // 7. Ground Floor Reception & Lobby (Right Side)
   const recepDesk = new THREE.Mesh(new THREE.BoxGeometry(3.0, 1.05, 1.2), deskMat);
@@ -1394,9 +1622,12 @@ function buildEnterableInfrastructureBuilding(
   bush.position.set(-1.6, 1.1, 7.4);
   root.add(bush);
 
-  const lobbyLight = new THREE.PointLight(0xfef08a, 2.2, 16);
-  lobbyLight.position.set(3.5, 3.6, 5.0);
-  root.add(lobbyLight);
+  const lobbyFixture = new THREE.Mesh(
+    new THREE.BoxGeometry(2.8, 0.12, 0.8),
+    new THREE.MeshBasicMaterial({ color: 0xfef08a })
+  );
+  lobbyFixture.position.set(3.5, 3.85, 5.0);
+  root.add(lobbyFixture);
 
   // 8. Physical Modern Staircase ("Stayers")
   const stairStepsCount = 16;
@@ -1492,9 +1723,12 @@ function buildEnterableInfrastructureBuilding(
   warScreen.position.set(8.65, 6.2, -5.0);
   root.add(warScreen);
 
-  const boardLight = new THREE.PointLight(0xfffaed, 2.0, 12);
-  boardLight.position.set(5.4, 7.4, -5.0);
-  root.add(boardLight);
+  const boardFixture = new THREE.Mesh(
+    new THREE.BoxGeometry(3.2, 0.1, 0.6),
+    new THREE.MeshBasicMaterial({ color: 0xfffaed })
+  );
+  boardFixture.position.set(5.4, 7.85, -5.0);
+  root.add(boardFixture);
 
   const secDesk = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.75, 1.0), deskMat);
   secDesk.position.set(-5.0, 4.7, -4.5);
@@ -1528,9 +1762,12 @@ function buildEnterableInfrastructureBuilding(
   antenna.position.set(-4.5, 8.3 + towerShaftHeight + 4.5, -4.5);
   root.add(antenna);
 
-  const beacon = new THREE.PointLight(0xef4444, 2.8, 35);
-  beacon.position.set(-4.5, 8.3 + towerShaftHeight + 9.1, -4.5);
-  root.add(beacon);
+  const beaconBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.35, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xef4444 })
+  );
+  beaconBulb.position.set(-4.5, 8.3 + towerShaftHeight + 9.1, -4.5);
+  root.add(beaconBulb);
 
   if (theme.towerHeight > 40) {
     const helipad = new THREE.Mesh(new THREE.CylinderGeometry(4.6, 4.6, 0.3, 16), new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 }));
@@ -1656,41 +1893,35 @@ function buildEnterableInfrastructureBuilding(
   grassMesh.instanceMatrix.needsUpdate = true;
   worldGroup.add(grassMesh);
 
-  // 6. Street Lamps & Palm Trees along Downtown Arterial Avenues (Strictly Outside Safehouse)
+  // 6. Street Lamps & Palm Trees along Downtown Arterial Avenues (Shared Geometries, Zero Extra WebGL Lights)
   const streetLightMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.8 });
-  const lampLightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfff0c2, emissiveIntensity: 1.0 });
+  const lampLightMat = new THREE.MeshBasicMaterial({ color: 0xfff5d6 });
+  const sharedPoleGeo = new THREE.CylinderGeometry(0.12, 0.16, 5.5, 8);
+  const sharedLampHeadGeo = new THREE.BoxGeometry(0.8, 0.25, 0.4);
+  const sharedPalmTrunkGeo = new THREE.CylinderGeometry(0.2, 0.35, 6, 7);
+  const sharedPalmTrunkMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 });
+  const sharedFrondsGeo = new THREE.ConeGeometry(3.5, 1.8, 7);
+  const sharedFrondsMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.6 });
 
   [-68.5, -55.5, -32, -20, 4, 16, 40, 52].forEach(lx => {
     // Only along downtown avenues (ends cleanly at z = 36 before Safehouse Hill at z = 52)
     for (let lz = -104; lz <= 36; lz += 28) {
-      const poleGeo = new THREE.CylinderGeometry(0.12, 0.16, 5.5);
-      const pole = new THREE.Mesh(poleGeo, streetLightMat);
+      const pole = new THREE.Mesh(sharedPoleGeo, streetLightMat);
       pole.position.set(lx, 2.75, lz);
       worldGroup.add(pole);
 
-      const lampHeadGeo = new THREE.BoxGeometry(0.8, 0.25, 0.4);
-      const lampHead = new THREE.Mesh(lampHeadGeo, lampLightMat);
+      const lampHead = new THREE.Mesh(sharedLampHeadGeo, lampLightMat);
       lampHead.position.set(lx + (lx < -10 ? 0.4 : -0.4), 5.4, lz);
       worldGroup.add(lampHead);
 
-      const streetSpot = new THREE.SpotLight(0xffedd5, 1.2, 20);
-      streetSpot.position.set(lx, 5.4, lz);
-      streetSpot.angle = Math.PI / 4;
-      streetSpot.penumbra = 0.5;
-      worldGroup.add(streetSpot);
-
       // Coastal boulevard palm trees overlooking the ocean
       if (lx === -68.5) {
-        const trunkGeo = new THREE.CylinderGeometry(0.2, 0.35, 6, 8);
-        const trunkMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 });
-        const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+        const trunk = new THREE.Mesh(sharedPalmTrunkGeo, sharedPalmTrunkMat);
         trunk.position.set(lx - 2.0, 3.0, lz + 14);
         trunk.rotation.z = (Math.random() - 0.5) * 0.15;
         worldGroup.add(trunk);
 
-        const frondsGeo = new THREE.ConeGeometry(3.5, 1.8, 8);
-        const frondsMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.6 });
-        const fronds = new THREE.Mesh(frondsGeo, frondsMat);
+        const fronds = new THREE.Mesh(sharedFrondsGeo, sharedFrondsMat);
         fronds.position.set(lx - 2.0, 6.2, lz + 14);
         worldGroup.add(fronds);
       }
@@ -1749,9 +1980,12 @@ function buildEnterableInfrastructureBuilding(
   upperBowl.position.set(0, 1.35, -17);
   safehouseGroup.add(upperBowl);
 
-  const fountainGlow = new THREE.PointLight(0x38bdf8, 2.5, 12);
-  fountainGlow.position.set(0, 1.7, -17);
-  safehouseGroup.add(fountainGlow);
+  const fountainJet = new THREE.Mesh(
+    new THREE.SphereGeometry(0.28, 10, 10),
+    new THREE.MeshBasicMaterial({ color: 0x7dd3fc })
+  );
+  fountainJet.position.set(0, 1.68, -17);
+  safehouseGroup.add(fountainJet);
 
   // Flanking Royal Palms in Landscaped Stone Planters (Symmetrically spaced on sides, zero overlap)
   [-12, 12].forEach(palmX => {
@@ -1794,15 +2028,18 @@ function buildEnterableInfrastructureBuilding(
   });
 
   // Outdoor Modern Stainless Landscape Bollard Lights along driveway perimeter
+  const sharedBollardGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.9, 8);
+  const sharedBollardCapGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.14, 8);
+  const sharedBollardGlowMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
   [-15, 15].forEach(bx => {
     for (let bz = -26; bz <= -8; bz += 6) {
-      const bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.9), darkTrimMat);
+      const bollard = new THREE.Mesh(sharedBollardGeo, darkTrimMat);
       bollard.position.set(bx, 0.5, bz);
       safehouseGroup.add(bollard);
 
-      const bollardLight = new THREE.PointLight(0xfef08a, 1.0, 6);
-      bollardLight.position.set(bx, 0.85, bz);
-      safehouseGroup.add(bollardLight);
+      const bollardCap = new THREE.Mesh(sharedBollardCapGeo, sharedBollardGlowMat);
+      bollardCap.position.set(bx, 0.88, bz);
+      safehouseGroup.add(bollardCap);
     }
   });
 
@@ -1846,22 +2083,16 @@ function buildEnterableInfrastructureBuilding(
   safehouseGroup.add(hBarC);
 
   // 8 Perimeter Flush Aviation LED Landing Beacons (Alternating Amber & Green)
+  const sharedPadBeaconGeo = new THREE.CylinderGeometry(0.12, 0.14, 0.15, 8);
+  const greenBeaconMat = new THREE.MeshBasicMaterial({ color: 0x4ade80 });
+  const amberBeaconMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24 });
   for (let i = 0; i < 8; i++) {
     const angle = (i / 8) * Math.PI * 2;
     const lx = -24 + Math.cos(angle) * 5.4;
     const lz = -10 + Math.sin(angle) * 5.4;
-    const beaconMat = new THREE.MeshStandardMaterial({
-      color: i % 2 === 0 ? 0x22c55e : 0xf59e0b,
-      emissive: i % 2 === 0 ? 0x16a34a : 0xd97706,
-      emissiveIntensity: 2.5
-    });
-    const beaconBulb = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.14, 0.15, 10), beaconMat);
+    const beaconBulb = new THREE.Mesh(sharedPadBeaconGeo, i % 2 === 0 ? greenBeaconMat : amberBeaconMat);
     beaconBulb.position.set(lx, 0.36, lz);
     safehouseGroup.add(beaconBulb);
-
-    const padPoint = new THREE.PointLight(i % 2 === 0 ? 0x22c55e : 0xf59e0b, 1.2, 8);
-    padPoint.position.set(lx, 0.45, lz);
-    safehouseGroup.add(padPoint);
   }
 
   // Connecting Paved Walkway between Motor Court (x: -16) and Helipad (x: -24)
@@ -1975,9 +2206,7 @@ function buildEnterableInfrastructureBuilding(
   flameEmbers.position.set(-4.0, 0.78, -5.4);
   safehouseGroup.add(flameEmbers);
 
-  const fireGlow = new THREE.PointLight(0xf97316, 2.0, 10);
-  fireGlow.position.set(-4.0, 1.2, -5.2);
-  safehouseGroup.add(fireGlow);
+  // Emissive embers provide fireplace glow without extra dynamic PointLight overhead
 
   // 2. Gourmet Kitchen with Calacatta Marble Waterfall Island
   const kitchenIsland = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.95, 1.5), marbleMat);
@@ -2017,14 +2246,12 @@ function buildEnterableInfrastructureBuilding(
   poolWater.position.set(8.5, 0.22, 10.8);
   safehouseGroup.add(poolWater);
 
-  // Underwater Pool Lights
-  const poolLight1 = new THREE.PointLight(0x06b6d4, 3.0, 12);
-  poolLight1.position.set(6.0, 0.3, 10.8);
-  safehouseGroup.add(poolLight1);
-
-  const poolLight2 = new THREE.PointLight(0x06b6d4, 3.0, 12);
-  poolLight2.position.set(11.0, 0.3, 10.8);
-  safehouseGroup.add(poolLight2);
+  // Emissive underwater LED strip strips along pool basin
+  [6.0, 11.0].forEach(px => {
+    const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.08, 0.2), new THREE.MeshBasicMaterial({ color: 0x22d3ee }));
+    ledStrip.position.set(px, 0.25, 10.8);
+    safehouseGroup.add(ledStrip);
+  });
 
   // Teak Wood Pool Deck Surrounds (North sunbathing apron, west & east borders, zero overlap with water)
   // North Sun Deck Apron (Where loungers sit)
@@ -2214,9 +2441,12 @@ function buildEnterableInfrastructureBuilding(
   tower.position.y = 11;
   peakGroup.add(tower);
 
-  const redStrobe = new THREE.PointLight(0xef4444, 2.5, 40);
-  redStrobe.position.y = 22.5;
-  peakGroup.add(redStrobe);
+  const redStrobeBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.45, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xef4444 })
+  );
+  redStrobeBulb.position.y = 22.5;
+  peakGroup.add(redStrobeBulb);
 
   worldGroup.add(peakGroup);
   colliders.push(new THREE.Box3(
@@ -2224,204 +2454,100 @@ function buildEnterableInfrastructureBuilding(
     new THREE.Vector3(90 + 2, 24 + 22, -50 + 2)
   ));
 
-  // 10. Expansive Natural Forest & Surrounding Wilderness (No Artificial Barriers!)
-  // Dense evergreen pine forest, ancient redwoods, leafy oaks, mossy boulders, and natural perimeter glades
+  // 10. Clean Open Park Landscaping & Scenic Groves (Reduced Trees & Stones for Spacious Park Feel)
   const pineTrunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 7.5, 7);
   const pineTrunkMat = new THREE.MeshStandardMaterial({ color: 0x3f2212, roughness: 0.92 });
   const pineNeedleGeo = new THREE.ConeGeometry(3.2, 8.5, 7);
-  const pineNeedleMat = new THREE.MeshStandardMaterial({ color: 0x14532d, roughness: 0.75 });
+  const pineNeedleMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.75 });
 
-  const oakTrunkGeo = new THREE.CylinderGeometry(0.45, 0.65, 8.5, 8);
+  const oakTrunkGeo = new THREE.CylinderGeometry(0.42, 0.60, 8.2, 8);
   const oakTrunkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.88 });
-  const oakCanopyGeo = new THREE.DodecahedronGeometry(4.2, 1);
-  const oakCanopyMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.68 });
+  const oakCanopyGeo = new THREE.DodecahedronGeometry(4.0, 1);
+  const oakCanopyMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.68 });
 
-  const boulderGeo = new THREE.DodecahedronGeometry(2.4, 0);
+  const boulderGeo = new THREE.DodecahedronGeometry(2.0, 0);
   const boulderMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88, metalness: 0.08 });
 
-  const shrubGeo = new THREE.ConeGeometry(1.2, 1.8, 6);
-  const shrubMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.8 });
+  const shrubGeo = new THREE.ConeGeometry(1.1, 1.5, 6);
+  const shrubMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.8 });
 
-  // Generate 480 Pine Trees across northern valley, mountain crest, and safehouse highlands
-  const maxPines = 480;
+  // Park-like curated counts (drastically reduced clutter for clean open sightlines & 60 FPS)
+  const maxPines = 90;
   const pineTrunkMesh = new THREE.InstancedMesh(pineTrunkGeo, pineTrunkMat, maxPines);
   const pineNeedleMesh = new THREE.InstancedMesh(pineNeedleGeo, pineNeedleMat, maxPines);
   const pineDummy = new THREE.Object3D();
   let pineIdx = 0;
 
-  // Generate 320 Oak / Redwood Trees
-  const maxOaks = 320;
+  const maxOaks = 75;
   const oakTrunkMesh = new THREE.InstancedMesh(oakTrunkGeo, oakTrunkMat, maxOaks);
   const oakCanopyMesh = new THREE.InstancedMesh(oakCanopyGeo, oakCanopyMat, maxOaks);
   const oakDummy = new THREE.Object3D();
   let oakIdx = 0;
 
-  // Generate 180 Forest Boulders
-  const maxBoulders = 180;
+  const maxBoulders = 24;
   const boulderMesh = new THREE.InstancedMesh(boulderGeo, boulderMat, maxBoulders);
   const boulderDummy = new THREE.Object3D();
   let boulderIdx = 0;
 
-  // Generate 350 Forest Shrub Undergrowth
-  const maxShrubs = 350;
+  const maxShrubs = 80;
   const shrubMesh = new THREE.InstancedMesh(shrubGeo, shrubMat, maxShrubs);
   const shrubDummy = new THREE.Object3D();
   let shrubIdx = 0;
 
-  // Helper to ensure foliage only spawns on dry island land and never overlaps ocean, city blocks, safehouse, or marina
+  // Helper to ensure park foliage stays strictly on dry park grass and clear of city, roads, mountain peak, and racing corridor
   function isValidFoliageLocation(x: number, z: number): boolean {
-    // Must be inside the dry island landmass (coastlines: -68 to 160, -190 to 200)
-    if (x < -62 || x > 152 || z < -182 || z > 192) return false;
-    // Must be dry elevated land, well above the water wave crests and beach sand
+    if (getDistanceOutsideCoast(x, z) > 0) return false;
     const elev = getTerrainElevation(x, z);
-    if (elev < 0.28) return false;
-    // Must not overlap downtown city center grid (buildings, avenues, sidewalks)
-    if (x >= -70 && x <= 56 && z >= -115 && z <= 48) return false;
-    // Must not overlap Safehouse estate plateau, helipad, or driveway
-    if (x >= -22 && x <= 42 && z >= 40 && z <= 106) return false;
-    // Must not overlap Marina pier and boat launch
+    if (elev < 0.25) return false;
+    // Clear of downtown city center grid
+    if (x >= -70 && x <= 58 && z >= -115 && z <= 50) return false;
+    // Clear of East Highway Connector & Racing Start/Finish Paddock
+    if (x >= 45 && x <= 325 && z >= -55 && z <= 55) return false;
+    // Clear of Safehouse estate plateau, helipad, and driveway
+    if (x >= -24 && x <= 44 && z >= 38 && z <= 108) return false;
+    // Clear of Marina pier and boat launch
     if (x <= -55 && z >= 25 && z <= 95) return false;
+    // Clear of Mount Chiliad climbing ridge summit so cars/players can climb straight to the peak!
+    if (Math.hypot(x - 95, z - (-55)) < 48) return false;
     return true;
   }
 
-  // Procedural Forest Distribution:
-  // 1. North Pine Forest Valley (z < -105, x: -60 to 150)
-  for (let i = 0; i < 280; i++) {
-    const fx = -60 + Math.random() * 210;
-    const fz = -112 - Math.random() * 70;
+  // 1. Northern Park Grove (open spaced pines, z: -120 to -180)
+  for (let i = 0; i < 42; i++) {
+    const fx = -52 + Math.random() * 195;
+    const fz = -122 - Math.random() * 58;
     if (!isValidFoliageLocation(fx, fz)) continue;
     if (pineIdx >= maxPines) break;
 
     const fy = getTerrainElevation(fx, fz);
-    const scale = 0.85 + Math.random() * 0.7;
-
-    // Pine Trunk
+    const scale = 0.85 + Math.random() * 0.45;
     pineDummy.position.set(fx, fy + (7.5 * scale) / 2, fz);
     pineDummy.scale.set(scale, scale, scale);
     pineDummy.rotation.y = Math.random() * Math.PI * 2;
     pineDummy.updateMatrix();
     pineTrunkMesh.setMatrixAt(pineIdx, pineDummy.matrix);
 
-    // Pine Needle Foliage
     pineDummy.position.set(fx, fy + 7.5 * scale + (8.5 * scale) / 2 - 2.0 * scale, fz);
     pineDummy.updateMatrix();
     pineNeedleMesh.setMatrixAt(pineIdx++, pineDummy.matrix);
-
-    // Add physical tree trunk collider for nearby exploration
-    if (Math.hypot(fx, fz) < 260) {
-      colliders.push(new THREE.Box3(
-        new THREE.Vector3(fx - 0.7, fy, fz - 0.7),
-        new THREE.Vector3(fx + 0.7, fy + 14, fz + 0.7)
-      ));
-    }
   }
 
-  // 2. South Redwood & Highland Pine Forest (z > 112, x: -60 to 150)
-  for (let i = 0; i < 240; i++) {
-    const fx = -60 + Math.random() * 210;
-    const fz = 114 + Math.random() * 75;
+  // 2. Southern Park Lawn & Shade Oaks (z: 118 to 184)
+  for (let i = 0; i < 40; i++) {
+    const fx = -50 + Math.random() * 195;
+    const fz = 120 + Math.random() * 62;
     if (!isValidFoliageLocation(fx, fz)) continue;
 
     const fy = getTerrainElevation(fx, fz);
-    const scale = 0.9 + Math.random() * 0.8;
-
+    const scale = 0.85 + Math.random() * 0.45;
     if (i % 2 === 0 && oakIdx < maxOaks) {
-      // Oak / Redwood Giant
-      oakDummy.position.set(fx, fy + (8.5 * scale) / 2, fz);
+      oakDummy.position.set(fx, fy + (8.2 * scale) / 2, fz);
       oakDummy.scale.set(scale, scale, scale);
       oakDummy.rotation.y = Math.random() * Math.PI * 2;
       oakDummy.updateMatrix();
       oakTrunkMesh.setMatrixAt(oakIdx, oakDummy.matrix);
 
-      oakDummy.position.set(fx, fy + 8.5 * scale + 2.5 * scale, fz);
-      oakDummy.updateMatrix();
-      oakCanopyMesh.setMatrixAt(oakIdx++, oakDummy.matrix);
-
-      if (Math.hypot(fx, fz) < 260) {
-        colliders.push(new THREE.Box3(
-          new THREE.Vector3(fx - 0.9, fy, fz - 0.9),
-          new THREE.Vector3(fx + 0.9, fy + 16, fz + 0.9)
-        ));
-      }
-    } else if (pineIdx < maxPines) {
-      pineDummy.position.set(fx, fy + (7.5 * scale) / 2, fz);
-      pineDummy.scale.set(scale, scale, scale);
-      pineDummy.rotation.y = Math.random() * Math.PI * 2;
-      pineDummy.updateMatrix();
-      pineTrunkMesh.setMatrixAt(pineIdx, pineDummy.matrix);
-
-      pineDummy.position.set(fx, fy + 7.5 * scale + (8.5 * scale) / 2 - 2.0 * scale, fz);
-      pineDummy.updateMatrix();
-      pineNeedleMesh.setMatrixAt(pineIdx++, pineDummy.matrix);
-
-      if (Math.hypot(fx, fz) < 260) {
-        colliders.push(new THREE.Box3(
-          new THREE.Vector3(fx - 0.7, fy, fz - 0.7),
-          new THREE.Vector3(fx + 0.7, fy + 14, fz + 0.7)
-        ));
-      }
-    }
-  }
-
-  // 3. East Mountain Foothills Forest & Chiliad Treeline (x > 56, z: -105 to 110)
-  for (let i = 0; i < 220; i++) {
-    const fx = 58 + Math.random() * 92;
-    const fz = -105 + Math.random() * 215;
-    if (!isValidFoliageLocation(fx, fz)) continue;
-
-    const fy = getTerrainElevation(fx, fz);
-    const scale = 0.75 + Math.random() * 0.7;
-
-    if (i % 2 === 0 && oakIdx < maxOaks) {
-      oakDummy.position.set(fx, fy + (8.5 * scale) / 2, fz);
-      oakDummy.scale.set(scale, scale, scale);
-      oakDummy.rotation.y = Math.random() * Math.PI * 2;
-      oakDummy.updateMatrix();
-      oakTrunkMesh.setMatrixAt(oakIdx, oakDummy.matrix);
-
-      oakDummy.position.set(fx, fy + 8.5 * scale + 2.5 * scale, fz);
-      oakDummy.updateMatrix();
-      oakCanopyMesh.setMatrixAt(oakIdx++, oakDummy.matrix);
-    } else if (pineIdx < maxPines) {
-      pineDummy.position.set(fx, fy + (7.5 * scale) / 2, fz);
-      pineDummy.scale.set(scale, scale, scale);
-      pineDummy.rotation.y = Math.random() * Math.PI * 2;
-      pineDummy.updateMatrix();
-      pineTrunkMesh.setMatrixAt(pineIdx, pineDummy.matrix);
-
-      pineDummy.position.set(fx, fy + 7.5 * scale + (8.5 * scale) / 2 - 2.0 * scale, fz);
-      pineDummy.updateMatrix();
-      pineNeedleMesh.setMatrixAt(pineIdx++, pineDummy.matrix);
-    }
-
-    if (Math.hypot(fx, fz) < 260) {
-      colliders.push(new THREE.Box3(
-        new THREE.Vector3(fx - 0.8, fy, fz - 0.8),
-        new THREE.Vector3(fx + 0.8, fy + 15, fz + 0.8)
-      ));
-    }
-  }
-
-  // 4. Safehouse Hill Lush Woodland Groves (surrounding estate grounds with clearance)
-  for (let i = 0; i < 45; i++) {
-    const angle = (i / 45) * Math.PI * 2;
-    const dist = 32 + (i % 5) * 6;
-    const fx = 18 + Math.cos(angle) * dist;
-    const fz = 75 + Math.sin(angle) * dist;
-    // Don't place on driveway or inside villa or motor court
-    if (!isValidFoliageLocation(fx, fz)) continue;
-
-    const fy = getTerrainElevation(fx, fz);
-    const scale = 0.8 + Math.random() * 0.5;
-
-    if (i % 2 === 0 && oakIdx < maxOaks) {
-      oakDummy.position.set(fx, fy + (8.5 * scale) / 2, fz);
-      oakDummy.scale.set(scale, scale, scale);
-      oakDummy.rotation.y = Math.random() * Math.PI * 2;
-      oakDummy.updateMatrix();
-      oakTrunkMesh.setMatrixAt(oakIdx, oakDummy.matrix);
-
-      oakDummy.position.set(fx, fy + 8.5 * scale + 2.5 * scale, fz);
+      oakDummy.position.set(fx, fy + 8.2 * scale + 2.3 * scale, fz);
       oakDummy.updateMatrix();
       oakCanopyMesh.setMatrixAt(oakIdx++, oakDummy.matrix);
     } else if (pineIdx < maxPines) {
@@ -2437,48 +2563,70 @@ function buildEnterableInfrastructureBuilding(
     }
   }
 
-  // 5. Forest Granite Boulders & Mossy Rock Outcrops (Dry nature zones only)
+  // 3. Scenic Park Shade Trees along Eastern Parkland Meadows & Safehouse Grounds
+  for (let i = 0; i < 72; i++) {
+    const fx = 165 + (i % 6) * 240 + (Math.random() - 0.5) * 45;
+    const fz = -950 + Math.floor(i / 6) * 160 + (Math.random() - 0.5) * 35;
+    if (!isValidFoliageLocation(fx, fz)) continue;
+    const fy = getTerrainElevation(fx, fz);
+    const scale = 0.85 + Math.random() * 0.55;
+
+    if (i % 2 === 0 && oakIdx < maxOaks) {
+      oakDummy.position.set(fx, fy + (8.2 * scale) / 2, fz);
+      oakDummy.scale.set(scale, scale, scale);
+      oakDummy.rotation.y = Math.random() * Math.PI * 2;
+      oakDummy.updateMatrix();
+      oakTrunkMesh.setMatrixAt(oakIdx, oakDummy.matrix);
+
+      oakDummy.position.set(fx, fy + 8.2 * scale + 2.3 * scale, fz);
+      oakDummy.updateMatrix();
+      oakCanopyMesh.setMatrixAt(oakIdx++, oakDummy.matrix);
+    } else if (pineIdx < maxPines) {
+      pineDummy.position.set(fx, fy + (7.5 * scale) / 2, fz);
+      pineDummy.scale.set(scale, scale, scale);
+      pineDummy.rotation.y = Math.random() * Math.PI * 2;
+      pineDummy.updateMatrix();
+      pineTrunkMesh.setMatrixAt(pineIdx, pineDummy.matrix);
+
+      pineDummy.position.set(fx, fy + 7.5 * scale + (8.5 * scale) / 2 - 2.0 * scale, fz);
+      pineDummy.updateMatrix();
+      pineNeedleMesh.setMatrixAt(pineIdx++, pineDummy.matrix);
+    }
+  }
+
+  // 4. Sculptural Park Accent Stones (Sparse, tidy boulders — 85% reduction from old rocky wilderness)
   for (let i = 0; i < maxBoulders; i++) {
-    const bx = -60 + Math.random() * 210;
-    const bz = (Math.random() > 0.5 ? 1 : -1) * (112 + Math.random() * 75);
+    const bx = -45 + Math.random() * 220;
+    const bz = (i % 2 === 0 ? 1 : -1) * (125 + Math.random() * 55);
     if (!isValidFoliageLocation(bx, bz)) continue;
     if (boulderIdx >= maxBoulders) break;
 
     const by = getTerrainElevation(bx, bz);
-    const bScale = 0.7 + Math.random() * 1.4;
-
-    boulderDummy.position.set(bx, by + 1.2 * bScale, bz);
-    boulderDummy.scale.set(bScale * (0.8 + Math.random() * 0.4), bScale, bScale * (0.8 + Math.random() * 0.4));
-    boulderDummy.rotation.set(Math.random() * 0.4, Math.random() * Math.PI * 2, Math.random() * 0.4);
+    const bScale = 0.65 + Math.random() * 0.75;
+    boulderDummy.position.set(bx, by + 0.9 * bScale, bz);
+    boulderDummy.scale.set(bScale * 1.1, bScale * 0.8, bScale);
+    boulderDummy.rotation.set(0.1, Math.random() * Math.PI * 2, 0.1);
     boulderDummy.updateMatrix();
     boulderMesh.setMatrixAt(boulderIdx++, boulderDummy.matrix);
-
-    if (Math.hypot(bx, bz) < 280) {
-      colliders.push(new THREE.Box3(
-        new THREE.Vector3(bx - 1.8 * bScale, by, bz - 1.8 * bScale),
-        new THREE.Vector3(bx + 1.8 * bScale, by + 2.5 * bScale, bz + 1.8 * bScale)
-      ));
-    }
   }
 
-  // 6. Forest Undergrowth Bushes (Dry nature zones only)
+  // 5. Neat Park Hedges & Shrubs
   for (let i = 0; i < maxShrubs; i++) {
-    const sx = -60 + Math.random() * 210;
-    const sz = -180 + Math.random() * 370;
+    const sx = -50 + Math.random() * 280;
+    const sz = -175 + Math.random() * 355;
     if (!isValidFoliageLocation(sx, sz)) continue;
     if (shrubIdx >= maxShrubs) break;
 
     const sy = getTerrainElevation(sx, sz);
-    const sScale = 0.6 + Math.random() * 0.7;
-
-    shrubDummy.position.set(sx, sy + 0.8 * sScale, sz);
+    const sScale = 0.6 + Math.random() * 0.5;
+    shrubDummy.position.set(sx, sy + 0.7 * sScale, sz);
     shrubDummy.scale.set(sScale, sScale, sScale);
     shrubDummy.rotation.y = Math.random() * Math.PI * 2;
     shrubDummy.updateMatrix();
     shrubMesh.setMatrixAt(shrubIdx++, shrubDummy.matrix);
   }
 
-  // Finalize Instanced Forest Meshes
+  // Finalize Instanced Park Meshes
   pineTrunkMesh.count = pineIdx;
   pineTrunkMesh.instanceMatrix.needsUpdate = true;
   pineNeedleMesh.count = pineIdx;
@@ -2500,6 +2648,9 @@ function buildEnterableInfrastructureBuilding(
   shrubMesh.count = shrubIdx;
   shrubMesh.instanceMatrix.needsUpdate = true;
   worldGroup.add(shrubMesh);
+
+  // 10B. Build the 100+ KM Grand Endurance Racing Track across the Extended Eastern Parkland!
+  const raceTrack = buildGrandRacingTrack(worldGroup, getTerrainElevation, createRealisticAsphaltTexture());
 
   // 11. Driveable Vehicles Setup - Parked OUTSIDE Safehouse Motor Court, Across City, and Ocean Marina
   // Vehicle 1: BMW M5 Competition (Marina Bay Blue) - Parked OUTSIDE Safehouse in Front Motor Court (Stall 1)
@@ -2577,8 +2728,35 @@ function buildEnterableInfrastructureBuilding(
   worldGroup.add(radarHelo.group);
   vehicles.push(radarHelo);
 
+  // Vehicle 10: 2025 BMW M5 Track Edition (Isle of Man Green) - Parked on 100KM Grand Circuit Starting Grid!
+  const bmwM5Track = createBMWM5Mesh('2025 BMW M5 Track Edition (100KM Circuit)', 0x047857);
+  bmwM5Track.position.set(256, getTerrainElevation(256, 16) + 0.25, 16);
+  bmwM5Track.heading = Math.PI; // Facing North (-Z) through the Start/Finish Arch
+  bmwM5Track.group.position.copy(bmwM5Track.position);
+  bmwM5Track.group.rotation.y = Math.PI;
+  worldGroup.add(bmwM5Track.group);
+  vehicles.push(bmwM5Track);
+
+  // Vehicle 11: Kawasaki Ninja S2R Grand Prix Edition - Parked beside M5 on Starting Grid!
+  const ninjaTrack = createKawasakiNinjaMesh('Kawasaki Ninja S2R GP (100KM Circuit)');
+  ninjaTrack.position.set(264, getTerrainElevation(264, 16) + 0.15, 16);
+  ninjaTrack.heading = Math.PI;
+  ninjaTrack.group.position.copy(ninjaTrack.position);
+  ninjaTrack.group.rotation.y = Math.PI;
+  worldGroup.add(ninjaTrack.group);
+  vehicles.push(ninjaTrack);
+
   // 12. Map Blips (Icons shown on GTA Minimap and Pause Map)
   const blips: MapBlip[] = [
+    {
+      id: 'blip_100km_track',
+      name: `${raceTrack.totalLengthKm.toFixed(0)}KM Grand Racing Circuit`,
+      type: 'car',
+      x: 260,
+      z: 24,
+      color: '#ef4444',
+      description: `Massive ${raceTrack.totalLengthKm.toFixed(1)} km high-speed motorsport endurance circuit across the extended eastern parkland with Start/Finish paddock and trackside BMW M5.`
+    },
     {
       id: 'blip_safehouse',
       name: 'Universal Luxury Safehouse',
@@ -2716,7 +2894,9 @@ function buildEnterableInfrastructureBuilding(
     doors,
     walkableSurfaces,
     updateWaves,
-    updateFish
+    updateFish,
+    updateSeaAtmosphere,
+    raceTrack
   };
 }
 
@@ -2894,20 +3074,13 @@ function createSuperYachtMesh(customName = 'Oceanic Predator 50 Superyacht', hul
   starLight.position.set(2.1, 2.35, -2.5);
   bodyGroup.add(starLight);
 
-  // Dual underwater aqua LED lights illuminating the ocean behind the boat
+  // Dual underwater aqua LED glow bars at stern (zero dynamic WebGL light cost)
+  const aquaGlowMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee });
   [-1.4, 1.4].forEach(lx => {
-    const aquaLight = new THREE.PointLight(0x06b6d4, 2.5, 9);
-    aquaLight.position.set(lx, 0.45, 8.0);
-    bodyGroup.add(aquaLight);
+    const aquaBar = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.15), aquaGlowMat);
+    aquaBar.position.set(lx, 0.45, 8.0);
+    bodyGroup.add(aquaBar);
   });
-
-  // Bow Spotlights / Searchlights
-  const bowSpot = new THREE.SpotLight(0xffffff, 2.8, 70, Math.PI / 5, 0.4);
-  bowSpot.position.set(0, 2.4, -9.5);
-  bowSpot.target.position.set(0, 0.5, -45);
-  bodyGroup.add(bowSpot);
-  bodyGroup.add(bowSpot.target);
-  headlights.push(bowSpot);
 
   return {
     id: `boat_${Math.random().toString(36).substring(2, 7)}`,
@@ -2937,276 +3110,260 @@ function createSuperYachtMesh(customName = 'Oceanic Predator 50 Superyacht', hul
   };
 }
 
-// Procedural High-Detail BMW M5 Competition
+// Cached GLB Loader for the 2025 BMW M5 Sedan 3D Model (single self-contained binary with embedded textures)
+let bmwM5TemplatePromise: Promise<THREE.Group> | null = null;
+
+function loadBMWM5Template(): Promise<THREE.Group> {
+  if (!bmwM5TemplatePromise) {
+    const loader = new GLTFLoader();
+    const modelUrl = new URL('./assets/models/bmw_m5_2025.glb', window.location.href).href;
+    bmwM5TemplatePromise = fetch(modelUrl)
+      .then((res) => {
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status} fetching ${modelUrl}`);
+        }
+        return res.arrayBuffer();
+      })
+      .then(
+        (buffer) =>
+          new Promise<THREE.Group>((resolve, reject) => {
+            loader.parse(
+              buffer,
+              '',
+              (gltf) => resolve(gltf.scene),
+              (err) => reject(err)
+            );
+          })
+      )
+      .catch((err) => {
+        bmwM5TemplatePromise = null;
+        throw err;
+      });
+  }
+  return bmwM5TemplatePromise;
+}
+
+// 2025 BMW M5 Sedan (Real 3D GLTF Model with Articulated Steering & Spinning Wheels)
 function createBMWM5Mesh(customName = 'BMW M5 Competition', paintHex = 0x1d4ed8): DriveableVehicle {
   const group = new THREE.Group();
   const bodyGroup = new THREE.Group();
   group.add(bodyGroup);
 
-  const wheels: THREE.Mesh[] = [];
+  const wheels: THREE.Object3D[] = [];
   const headlights: THREE.SpotLight[] = [];
 
-  // M Metallic Paint
-  const paintMat = new THREE.MeshPhysicalMaterial({
-    color: paintHex,
-    roughness: 0.16,
-    metalness: 0.88,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.08
-  });
-
-  const carbonMat = new THREE.MeshStandardMaterial({ color: 0x171717, roughness: 0.35, metalness: 0.6 });
-  const trimBlackMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.25, metalness: 0.8 });
-  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.1, metalness: 0.95 });
-  const glassMat = new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.04, metalness: 0.96 });
-
-  // 1. Main Sculpted Lower Chassis & M Wheel Arches
-  const chassisGeo = new THREE.BoxGeometry(2.10, 0.46, 4.80);
-  const chassis = new THREE.Mesh(chassisGeo, paintMat);
-  chassis.position.y = 0.50;
-  chassis.castShadow = true;
-  bodyGroup.add(chassis);
-
-  // 2. Sculpted M Power Dome Hood
-  const hoodGeo = new THREE.BoxGeometry(1.85, 0.16, 1.70);
-  const hood = new THREE.Mesh(hoodGeo, paintMat);
-  hood.position.set(0, 0.72, 1.35);
-  bodyGroup.add(hood);
-
-  // M Power Bulges on hood (two aggressive center crease ridges)
-  [-0.32, 0.32].forEach(bx => {
-    const bulgeGeo = new THREE.BoxGeometry(0.12, 0.08, 1.45);
-    const bulge = new THREE.Mesh(bulgeGeo, paintMat);
-    bulge.position.set(bx, 0.81, 1.35);
-    bodyGroup.add(bulge);
-  });
-
-  // BMW Roundel Emblem on Hood Lip
-  const emblemGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.02, 16);
-  const emblemMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, metalness: 0.5, roughness: 0.2 });
-  const roundel = new THREE.Mesh(emblemGeo, emblemMat);
-  roundel.position.set(0, 0.82, 2.15);
-  bodyGroup.add(roundel);
-
-  // 3. Signature BMW Dual Kidney Grille with Double Vertical Slats
-  [-0.27, 0.27].forEach(kx => {
-    // Kidney frame (black/chrome)
-    const frameGeo = new THREE.BoxGeometry(0.44, 0.30, 0.08);
-    const frame = new THREE.Mesh(frameGeo, trimBlackMat);
-    frame.position.set(kx, 0.58, 2.42);
-    bodyGroup.add(frame);
-
-    // Dark grille mesh backing
-    const backGeo = new THREE.BoxGeometry(0.38, 0.24, 0.04);
-    const backMesh = new THREE.Mesh(backGeo, new THREE.MeshBasicMaterial({ color: 0x050505 }));
-    backMesh.position.set(kx, 0.58, 2.43);
-    bodyGroup.add(backMesh);
-
-    // Double vertical slats (M signature)
-    [-0.12, -0.04, 0.04, 0.12].forEach(sx => {
-      const slatGeo = new THREE.BoxGeometry(0.022, 0.23, 0.06);
-      const slat = new THREE.Mesh(slatGeo, trimBlackMat);
-      slat.position.set(kx + sx, 0.58, 2.44);
-      bodyGroup.add(slat);
-    });
-  });
-
-  // Miniature //M5 badge on right kidney
-  const mBadgeGeo = new THREE.BoxGeometry(0.08, 0.03, 0.03);
-  const mBadgeMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
-  const mBadge = new THREE.Mesh(mBadgeGeo, mBadgeMat);
-  mBadge.position.set(0.38, 0.65, 2.46);
-  bodyGroup.add(mBadge);
-
-  // 4. Aggressive M Front Bumper Air Intakes & Lower Carbon Lip Splitter
-  const lowerIntakeGeo = new THREE.BoxGeometry(1.25, 0.22, 0.12);
-  const lowerIntake = new THREE.Mesh(lowerIntakeGeo, trimBlackMat);
-  lowerIntake.position.set(0, 0.28, 2.40);
-  bodyGroup.add(lowerIntake);
-
-  // Side brake cooling air ducts
-  [-0.85, 0.85].forEach(dx => {
-    const ductGeo = new THREE.BoxGeometry(0.32, 0.26, 0.12);
-    const duct = new THREE.Mesh(ductGeo, trimBlackMat);
-    duct.position.set(dx, 0.32, 2.38);
-    bodyGroup.add(duct);
-  });
-
-  // Front Carbon Lip Splitter
-  const lipGeo = new THREE.BoxGeometry(2.05, 0.05, 0.38);
-  const lip = new THREE.Mesh(lipGeo, carbonMat);
-  lip.position.set(0, 0.18, 2.42);
-  bodyGroup.add(lip);
-
-  // 5. BMW Laser LED Headlights with Iconic Twin Angel Eye DRLs
-  const angelEyeMat = new THREE.MeshBasicMaterial({ color: 0xdbeafe });
-  [-0.78, 0.78].forEach(hx => {
-    // Housing
-    const headGeo = new THREE.BoxGeometry(0.38, 0.14, 0.18);
-    const headBox = new THREE.Mesh(headGeo, trimBlackMat);
-    headBox.position.set(hx, 0.62, 2.34);
-    bodyGroup.add(headBox);
-
-    // Twin Angel Eye Halo light rings
-    [-0.10, 0.10].forEach(ox => {
-      const haloGeo = new THREE.BoxGeometry(0.12, 0.08, 0.03);
-      const halo = new THREE.Mesh(haloGeo, angelEyeMat);
-      halo.position.set(hx + ox, 0.62, 2.43);
-      bodyGroup.add(halo);
-    });
-
-    // Spotlight beam
-    const spot = new THREE.SpotLight(0xf0f9ff, 3.2, 45);
-    spot.position.set(hx, 0.62, 2.42);
-    spot.angle = Math.PI / 5.2;
-    spot.penumbra = 0.25;
-    const target = new THREE.Object3D();
-    target.position.set(hx, 0.2, 20);
-    bodyGroup.add(target);
-    spot.target = target;
-    bodyGroup.add(spot);
-    headlights.push(spot);
-  });
-
-  // 6. Cabin Glasshouse & Carbon Fiber Roof
-  const cabinGeo = new THREE.BoxGeometry(1.76, 0.54, 2.45);
-  const cabin = new THREE.Mesh(cabinGeo, glassMat);
-  cabin.position.set(0, 0.98, -0.22);
-  bodyGroup.add(cabin);
-
-  // Carbon Fiber Roof Panel with center aerodynamic channel
-  const roofGeo = new THREE.BoxGeometry(1.68, 0.04, 2.22);
-  const roof = new THREE.Mesh(roofGeo, carbonMat);
-  roof.position.set(0, 1.26, -0.25);
-  bodyGroup.add(roof);
-
-  // Shark Fin Antenna
-  const finGeo = new THREE.ConeGeometry(0.04, 0.10, 4);
-  finGeo.rotateX(-Math.PI / 6);
-  const fin = new THREE.Mesh(finGeo, trimBlackMat);
-  fin.position.set(0, 1.32, -1.15);
-  bodyGroup.add(fin);
-
-  // 7. M Aerodynamic Twin-Stalk Winglet Side Mirrors
-  [-1.02, 1.02].forEach(mx => {
-    const mirrorStemGeo = new THREE.BoxGeometry(0.14, 0.04, 0.06);
-    const stem = new THREE.Mesh(mirrorStemGeo, carbonMat);
-    stem.position.set(mx > 0 ? mx - 0.04 : mx + 0.04, 0.88, 0.55);
-    bodyGroup.add(stem);
-
-    const mirrorCapGeo = new THREE.BoxGeometry(0.24, 0.12, 0.14);
-    const cap = new THREE.Mesh(mirrorCapGeo, carbonMat);
-    cap.position.set(mx, 0.91, 0.55);
-    bodyGroup.add(cap);
-  });
-
-  // 8. Front Fender M Gills / Air Outlets
-  [-1.06, 1.06].forEach(gx => {
-    const gillGeo = new THREE.BoxGeometry(0.02, 0.15, 0.28);
-    const gill = new THREE.Mesh(gillGeo, trimBlackMat);
-    gill.position.set(gx, 0.55, 1.05);
-    bodyGroup.add(gill);
-
-    const gillBadge = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.04, 0.14), chromeMat);
-    gillBadge.position.set(gx, 0.56, 1.05);
-    bodyGroup.add(gillBadge);
-  });
-
-  // 9. Rear End: M Carbon Diffuser, Lip Spoiler, L-Taillights & Quad Exhausts
-  // M Trunk Lip Spoiler
-  const spoilerGeo = new THREE.BoxGeometry(1.72, 0.04, 0.22);
-  const spoiler = new THREE.Mesh(spoilerGeo, carbonMat);
-  spoiler.position.set(0, 0.88, -2.38);
-  bodyGroup.add(spoiler);
-
-  // Sculpted L-shaped LED Taillights (Gloss red glow)
-  [-0.72, 0.72].forEach(tx => {
-    const tailGeo = new THREE.BoxGeometry(0.42, 0.12, 0.05);
-    const tailMat = new THREE.MeshStandardMaterial({
-      color: 0xdc2626,
-      emissive: 0xef4444,
-      emissiveIntensity: 1.6
-    });
-    const taillight = new THREE.Mesh(tailGeo, tailMat);
-    taillight.position.set(tx, 0.66, -2.41);
-    bodyGroup.add(taillight);
-  });
-
-  // Rear Carbon Diffuser with Aero Fins
-  const diffGeo = new THREE.BoxGeometry(1.85, 0.22, 0.25);
-  const diffuser = new THREE.Mesh(diffGeo, carbonMat);
-  diffuser.position.set(0, 0.28, -2.35);
-  bodyGroup.add(diffuser);
-
-  // Quad M Round Exhaust Tips (Dual pipes on left, dual pipes on right)
-  const tipGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.28, 14);
-  tipGeo.rotateX(Math.PI / 2);
-  [-0.62, -0.48, 0.48, 0.62].forEach(ex => {
-    const tip = new THREE.Mesh(tipGeo, chromeMat);
-    tip.position.set(ex, 0.24, -2.48);
-    bodyGroup.add(tip);
-  });
-
-  // Rear M5 Trunk Badge
-  const rearBadge = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.04, 0.02), chromeMat);
-  rearBadge.position.set(0.48, 0.76, -2.42);
-  bodyGroup.add(rearBadge);
-
-  // 10. M-Sport Alloy Wheels with Blue M Compound Calipers & Perforated Discs
-  const wheelGeo = new THREE.CylinderGeometry(0.40, 0.40, 0.34, 18);
-  wheelGeo.rotateZ(Math.PI / 2);
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.92 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.88, roughness: 0.2 });
-  const discMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.95, roughness: 0.15 });
-  const caliperMat = new THREE.MeshStandardMaterial({ color: 0x2563eb, metalness: 0.75, roughness: 0.3 }); // M Blue
-
-  // Wheel Factory Helper
-  const buildMWheel = () => {
-    const wGroup = new THREE.Group();
-    // Tire
-    const tire = new THREE.Mesh(wheelGeo, tireMat);
-    tire.castShadow = true;
-    wGroup.add(tire);
-    // Rim Center
-    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.35, 12).rotateZ(Math.PI / 2), rimMat);
-    wGroup.add(rim);
-    // Disc Brake Rotor
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.18, 14).rotateZ(Math.PI / 2), discMat);
-    wGroup.add(disc);
-    // Blue M Brake Caliper
-    const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.16), caliperMat);
-    caliper.position.set(0, 0.16, 0.06);
-    wGroup.add(caliper);
-
-    return { wGroup, tire };
-  };
-
-  // Steering pivots for front wheels
+  // Steering pivots for front wheels (repositioned to exact GLTF hub coordinates once loaded)
   const frontLeftSteerPivot = new THREE.Group();
-  frontLeftSteerPivot.position.set(-1.08, 0.40, 1.45);
+  frontLeftSteerPivot.position.set(0.776, 0.217, 1.604);
   group.add(frontLeftSteerPivot);
 
   const frontRightSteerPivot = new THREE.Group();
-  frontRightSteerPivot.position.set(1.08, 0.40, 1.45);
+  frontRightSteerPivot.position.set(-0.776, 0.217, 1.604);
   group.add(frontRightSteerPivot);
 
-  const fl = buildMWheel();
-  frontLeftSteerPivot.add(fl.wGroup);
-  wheels.push(fl.tire);
+  // Lightweight temporary placeholder while the 2025 BMW M5 GLB loads
+  const placeholderGroup = new THREE.Group();
+  const placeholderMat = new THREE.MeshStandardMaterial({
+    color: paintHex,
+    roughness: 0.22,
+    metalness: 0.78
+  });
+  const placeholderChassis = new THREE.Mesh(new THREE.BoxGeometry(2.05, 0.52, 4.9), placeholderMat);
+  placeholderChassis.position.set(0, 0.42, 0);
+  placeholderChassis.castShadow = true;
+  placeholderGroup.add(placeholderChassis);
+  const placeholderCabin = new THREE.Mesh(
+    new THREE.BoxGeometry(1.7, 0.5, 2.3),
+    new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.1, metalness: 0.9 })
+  );
+  placeholderCabin.position.set(0, 0.9, -0.2);
+  placeholderGroup.add(placeholderCabin);
+  bodyGroup.add(placeholderGroup);
 
-  const fr = buildMWheel();
-  frontRightSteerPivot.add(fr.wGroup);
-  wheels.push(fr.tire);
+  // Load and attach the optimized 2025 BMW M5 Sedan 3D model
+  loadBMWM5Template()
+    .then((template) => {
+      const model = template.clone(true);
+      const clonedMaterials = new Map<THREE.Material, THREE.Material>();
 
-  const rl = buildMWheel();
-  rl.wGroup.position.set(-1.08, 0.40, -1.45);
-  group.add(rl.wGroup);
-  wheels.push(rl.tire);
+      // Clone and tune PBR materials per vehicle instance so each M5 has its own paint color
+      model.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          // Disable high-poly shadow casting on the 210K-tri GLB (a 12-tri shadow proxy handles crisp ground shadows at 60 FPS)
+          mesh.castShadow = false;
+          mesh.receiveShadow = true;
 
-  const rr = buildMWheel();
-  rr.wGroup.position.set(1.08, 0.40, -1.45);
-  group.add(rr.wGroup);
-  wheels.push(rr.tire);
+          const processMat = (mat: THREE.Material): THREE.Material => {
+            const existing = clonedMaterials.get(mat);
+            if (existing) return existing;
+
+            const cloned = mat.clone();
+            const matName = cloned.name || '';
+
+            if (cloned instanceof THREE.MeshStandardMaterial) {
+              if (matName.includes('Paint_Material')) {
+                cloned.color.setHex(paintHex);
+                cloned.metalness = 0.78;
+                cloned.roughness = 0.18;
+              } else if (matName.includes('Window_Material')) {
+                cloned.color.setHex(0x050914);
+                cloned.transparent = true;
+                cloned.opacity = 0.76;
+                cloned.roughness = 0.05;
+                cloned.metalness = 0.94;
+                cloned.depthWrite = false;
+              } else if (matName === 'red_glass') {
+                cloned.transparent = true;
+                cloned.opacity = 0.78;
+                cloned.emissive.setHex(0xb91c1c);
+                cloned.emissiveIntensity = 0.85;
+                cloned.depthWrite = false;
+              } else if (matName === 'Light_emis' || matName === 'emis') {
+                cloned.emissiveIntensity = 1.8;
+              }
+            }
+
+            clonedMaterials.set(mat, cloned);
+            return cloned;
+          };
+
+          if (Array.isArray(mesh.material)) {
+            mesh.material = mesh.material.map(processMat);
+          } else if (mesh.material) {
+            mesh.material = processMat(mesh.material);
+          }
+        }
+      });
+
+      // Normalize model scale to real-world 2025 BMW G90 M5 length (5.05m) — fixes 0.01x FBX/Sketchfab export scale!
+      model.updateMatrixWorld(true);
+      const rawBox = new THREE.Box3().setFromObject(model);
+      const rawSize = rawBox.getSize(new THREE.Vector3());
+      const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z);
+      if (maxDim > 0.0001) {
+        const scaleFactor = 5.05 / maxDim;
+        model.scale.multiplyScalar(scaleFactor);
+      }
+
+      // Recompute scaled bounds and rest tires flush on ground (compensating for +0.15 groundY vehicle clearance)
+      model.updateMatrixWorld(true);
+      const bbox = new THREE.Box3().setFromObject(model);
+      const xOffset = -(bbox.min.x + bbox.max.x) * 0.5;
+      const zOffset = -(bbox.min.z + bbox.max.z) * 0.5;
+      const yOffset = -bbox.min.y - 0.15;
+      model.position.set(xOffset, yOffset, zOffset);
+
+      // Lightweight dark interior liner & 12-triangle shadow caster tucked cleanly inside the 5.05m BMW hull
+      const interiorShadowMat = new THREE.MeshStandardMaterial({ color: 0x090b10, roughness: 0.9, metalness: 0.05 });
+      const cabinLiner = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.48, 1.85), interiorShadowMat);
+      cabinLiner.position.set(0, 0.72, -0.22);
+      cabinLiner.castShadow = true;
+      bodyGroup.add(cabinLiner);
+
+      const underbodyShadow = new THREE.Mesh(new THREE.BoxGeometry(1.66, 0.18, 4.15), interiorShadowMat);
+      underbodyShadow.position.set(0, 0.22, 0.0);
+      underbodyShadow.castShadow = true;
+      bodyGroup.add(underbodyShadow);
+
+      // Save and temporarily zero body/steer rotations in case the car is already being driven while loading
+      const savedBodyRot = bodyGroup.rotation.clone();
+      const savedSteerL = frontLeftSteerPivot.rotation.y;
+      const savedSteerR = frontRightSteerPivot.rotation.y;
+      bodyGroup.rotation.set(0, 0, 0);
+      frontLeftSteerPivot.rotation.y = 0;
+      frontRightSteerPivot.rotation.y = 0;
+
+      // Attach full car body to bodyGroup so suspension pitch & roll articulate the chassis
+      bodyGroup.add(model);
+      group.updateMatrixWorld(true);
+
+      // Helper to convert any model node's world position into group's local space
+      const getLocalPosInGroup = (obj: THREE.Object3D): THREE.Vector3 => {
+        const worldPos = new THREE.Vector3();
+        obj.getWorldPosition(worldPos);
+        return group.worldToLocal(worldPos);
+      };
+
+      // Detach wheels & brake calipers into unsprung steer/spin pivots on `group`
+      // GLTFLoader sanitizes spaces to underscores in node names, so check both forms
+      const findNode = (primary: string, fallback: string) =>
+        model.getObjectByName(primary) || model.getObjectByName(fallback);
+
+      const flWheel = findNode('3DWheel_Front_L', '3DWheel Front L');
+      const frWheel = findNode('3DWheel_Front_R', '3DWheel Front R');
+      const rlWheel = findNode('3DWheel_Rear_L', '3DWheel Rear L');
+      const rrWheel = findNode('3DWheel_Rear_R', '3DWheel Rear R');
+
+      const flCal = findNode('Calliper_Front_L', 'Calliper Front L');
+      const frCal = findNode('Calliper_Front_R', 'Calliper Front R');
+      const rlCal = findNode('Calliper_Rear_L', 'Calliper Rear L');
+      const rrCal = findNode('Calliper_Rear_R', 'Calliper Rear R');
+
+      wheels.length = 0;
+
+      if (flWheel) {
+        frontLeftSteerPivot.position.copy(getLocalPosInGroup(flWheel));
+        const flSpinPivot = new THREE.Group();
+        frontLeftSteerPivot.add(flSpinPivot);
+        group.updateMatrixWorld(true);
+        flSpinPivot.attach(flWheel);
+        if (flCal) frontLeftSteerPivot.attach(flCal);
+        wheels.push(flSpinPivot);
+      }
+
+      if (frWheel) {
+        frontRightSteerPivot.position.copy(getLocalPosInGroup(frWheel));
+        const frSpinPivot = new THREE.Group();
+        frontRightSteerPivot.add(frSpinPivot);
+        group.updateMatrixWorld(true);
+        frSpinPivot.attach(frWheel);
+        if (frCal) frontRightSteerPivot.attach(frCal);
+        wheels.push(frSpinPivot);
+      }
+
+      if (rlWheel) {
+        const rlSpinPivot = new THREE.Group();
+        rlSpinPivot.position.copy(getLocalPosInGroup(rlWheel));
+        group.add(rlSpinPivot);
+        group.updateMatrixWorld(true);
+        rlSpinPivot.attach(rlWheel);
+        if (rlCal) group.attach(rlCal);
+        wheels.push(rlSpinPivot);
+      }
+
+      if (rrWheel) {
+        const rrSpinPivot = new THREE.Group();
+        rrSpinPivot.position.copy(getLocalPosInGroup(rrWheel));
+        group.add(rrSpinPivot);
+        group.updateMatrixWorld(true);
+        rrSpinPivot.attach(rrWheel);
+        if (rrCal) group.attach(rrCal);
+        wheels.push(rrSpinPivot);
+      }
+
+      // Restore body and steer rotations
+      bodyGroup.rotation.copy(savedBodyRot);
+      frontLeftSteerPivot.rotation.y = savedSteerL;
+      frontRightSteerPivot.rotation.y = savedSteerR;
+
+      // Remove temporary placeholder once real 3D model is mounted
+      bodyGroup.remove(placeholderGroup);
+      placeholderGroup.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry.dispose();
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mat) => mat.dispose());
+          } else {
+            m.material.dispose();
+          }
+        }
+      });
+    })
+    .catch((err) => {
+      console.error('Failed to load 2025 BMW M5 GLTF model:', err);
+    });
 
   return {
     id: `m5_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -3221,8 +3378,8 @@ function createBMWM5Mesh(customName = 'BMW M5 Competition', paintHex = 0x1d4ed8)
     velocity: new THREE.Vector3(),
     heading: 0,
     speed: 0,
-    maxSpeed: 88,
-    accel: 34,
+    maxSpeed: 98, // ~353 km/h base (~415 km/h with M-Sport Boost for the 100km circuit!)
+    accel: 38,
     turnSpeed: 2.5,
     headlights,
     steerAngle: 0,
@@ -3372,17 +3529,7 @@ function createKawasakiNinjaMesh(customName = 'Kawasaki Ninja S2R'): DriveableVe
     bodyGroup.add(lightMesh);
   });
 
-  // Spotlight
-  const headSpot = new THREE.SpotLight(0xf0fdf4, 3.5, 50);
-  headSpot.position.set(0, 0.80, 1.05);
-  headSpot.angle = Math.PI / 5.0;
-  headSpot.penumbra = 0.2;
-  const target = new THREE.Object3D();
-  target.position.set(0, 0.2, 22);
-  bodyGroup.add(target);
-  headSpot.target = target;
-  bodyGroup.add(headSpot);
-  headlights.push(headSpot);
+  // Active vehicle headlight SpotLights are managed dynamically by GTAScene for optimal WebGL performance
 
   // 6. Massive Upswept Titanium Megaphone Racing Exhaust (Right Side)
   const pipeGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.65, 10);
@@ -3588,15 +3735,13 @@ function createMobilityRoverMesh(): DriveableVehicle {
   group.add(rrWheel);
   wheels.push(rrWheel);
 
-  const lightBar = new THREE.SpotLight(0x38bdf8, 2.2, 28);
-  lightBar.position.set(0, 0.6, 0.9);
-  lightBar.angle = Math.PI / 4.8;
-  const target = new THREE.Object3D();
-  target.position.set(0, 0.2, 10);
-  bodyGroup.add(target);
-  lightBar.target = target;
-  bodyGroup.add(lightBar);
-  headlights.push(lightBar);
+  // Glowing LED front light bar (no per-vehicle SpotLight needed)
+  const lightBarMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(0.95, 0.12, 0.08),
+    new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
+  );
+  lightBarMesh.position.set(0, 0.62, 0.92);
+  bodyGroup.add(lightBarMesh);
 
   return {
     id: `rover_${Date.now()}`,
@@ -3772,10 +3917,13 @@ export function createHelicopterMesh(
     bodyGroup.add(winglet);
   });
 
-  // Top Strobe Beacon
-  const beaconLight = new THREE.PointLight(0xef4444, 2.5, 25);
-  beaconLight.position.set(0, 3.45, -8.1);
-  bodyGroup.add(beaconLight);
+  // Top Strobe Beacon (Emissive LED)
+  const beaconBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.14, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xef4444 })
+  );
+  beaconBulb.position.set(0, 3.45, -8.1);
+  bodyGroup.add(beaconBulb);
 
   // 5. Anti-Torque Tail Rotor
   const tailRotor = new THREE.Group();
@@ -3857,26 +4005,27 @@ export function createHelicopterMesh(
     });
   });
 
-  // 8. Aviation Navigation Lights
-  const portLight = new THREE.PointLight(0xef4444, 1.8, 12);
-  portLight.position.set(-1.25, 0.4, 0.2);
-  bodyGroup.add(portLight);
+  // 8. Aviation Navigation Lights (Emissive LED bulbs)
+  const portBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.1, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xef4444 })
+  );
+  portBulb.position.set(-1.25, 0.4, 0.2);
+  bodyGroup.add(portBulb);
 
-  const starLight = new THREE.PointLight(0x22c55e, 1.8, 12);
-  starLight.position.set(1.25, 0.4, 0.2);
-  bodyGroup.add(starLight);
+  const starBulb = new THREE.Mesh(
+    new THREE.SphereGeometry(0.1, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0x22c55e })
+  );
+  starBulb.position.set(1.25, 0.4, 0.2);
+  bodyGroup.add(starBulb);
 
-  // High-Power Steerable Searchlight / Landing Spotlight
-  const searchlight = new THREE.SpotLight(0xf8fafc, 6.0, 160);
-  searchlight.position.set(0, 0.55, 2.4);
-  searchlight.angle = Math.PI / 4.5;
-  searchlight.penumbra = 0.25;
-  const searchTarget = new THREE.Object3D();
-  searchTarget.position.set(0, -30, 45);
-  bodyGroup.add(searchTarget);
-  searchlight.target = searchTarget;
-  bodyGroup.add(searchlight);
-  headlights.push(searchlight);
+  const searchLens = new THREE.Mesh(
+    new THREE.SphereGeometry(0.16, 8, 8),
+    new THREE.MeshBasicMaterial({ color: 0xf8fafc })
+  );
+  searchLens.position.set(0, 0.55, 2.42);
+  bodyGroup.add(searchLens);
 
   return {
     id: `helo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -3910,7 +4059,6 @@ export function createHelicopterMesh(
     verticalSpeed: 0,
     pitchAngle: 0,
     rollAngle: 0,
-    searchlight,
     isFlying: false,
     isGrounded: true
   };

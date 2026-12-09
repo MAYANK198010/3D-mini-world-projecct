@@ -5,9 +5,16 @@
 
 import * as THREE from 'three';
 import { PlayerStats } from '../types';
-import { DriveableVehicle, InteractiveDoor, WalkableSurface, INFRASTRUCTURE_BUILDING_THEMES, getTerrainElevation, getWaveHeight } from './worldGenerator';
+import { DriveableVehicle, InteractiveDoor, WalkableSurface, INFRASTRUCTURE_BUILDING_THEMES, getTerrainElevation, getWaveHeight, getDistanceOutsideCoast } from './worldGenerator';
+import { RaceTrackData } from './raceTrack';
 import { gameAudio } from '../audio/soundEngine';
 import { ParticleSystem } from './particles';
+
+// Invisible Coastal Perimeter Barrier: exactly 100m beyond BOTH the City Coastline AND the Extended Eastern 100km Racing Valley
+// City Zone + 100m: x [-168..260], z [-290..300]
+// Eastern Parkland & 100km Track + 100m: x [50..6700], z [-2900..2900]
+export const COAST_BARRIER_CITY = { minX: -168, maxX: 260, minZ: -290, maxZ: 300 } as const;
+export const COAST_BARRIER_EAST = { minX: 50, maxX: 6700, minZ: -2900, maxZ: 2900 } as const;
 
 export class PlayerController {
   public characterGroup: THREE.Group;
@@ -63,22 +70,44 @@ export class PlayerController {
   private prevVehicleSpeed: number = 0;
   private clockMinutes: number = 720; // 12:00 PM start
 
-  // Input states
+  // Input & Camera Control States
   private keys: Record<string, boolean> = {};
   public mouseDeltaX: number = 0;
   public mouseDeltaY: number = 0;
   private camYaw: number = 0;
-  private camPitch: number = 0.25;
+  private camPitch: number = 0.22;
+  private camZoomScale: number = 1.0;
+  private cameraMode: number = 0; // 0 = Chase, 1 = Sport Close, 2 = Wide Cinematic
+  private manualLookTimer: number = 0;
+  private readonly desiredCamPos = new THREE.Vector3();
+  private readonly lookTarget = new THREE.Vector3();
+  private cleanupInputs: (() => void) | null = null;
+  private canvasElement: HTMLCanvasElement | null = null;
+  public isPlaying: boolean = false;
+  private pointerLockBlocked: boolean = false;
+  public onPointerLockChange?: (locked: boolean) => void;
 
-  // Collision & Walkable Surfaces
+  // Collision, Walkable Surfaces & 100km Racing Circuit
   private colliders: THREE.Box3[] = [];
   private walkableSurfaces: WalkableSurface[] = [];
+  private raceTrack?: RaceTrackData;
   private playerRadius: number = 0.55;
 
-  constructor(camera: THREE.PerspectiveCamera, colliders: THREE.Box3[], walkableSurfaces: WalkableSurface[] = []) {
+  constructor(
+    camera: THREE.PerspectiveCamera,
+    colliders: THREE.Box3[],
+    walkableSurfaces: WalkableSurface[] = [],
+    canvasElement?: HTMLCanvasElement,
+    raceTrack?: RaceTrackData
+  ) {
     this.camera = camera;
     this.colliders = colliders;
     this.walkableSurfaces = walkableSurfaces;
+    this.canvasElement = canvasElement ?? null;
+    this.raceTrack = raceTrack;
+    if (raceTrack) {
+      this.stats.trackTotalKm = raceTrack.totalLengthKm;
+    }
 
     // 1. Build High-Fidelity 3D Game Character Model
     this.characterGroup = new THREE.Group();
@@ -150,6 +179,12 @@ export class PlayerController {
     const backPouch = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.12, 0.10), pouchMat);
     backPouch.position.set(0, 0.04, -0.26);
     this.chestGroup.add(backPouch);
+
+    // Sculpted Tactical Pelvis / Hip Bridge (joins torso cleanly to thighs with zero gap in any stride)
+    const pelvisMesh = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.24, 0.40), cargoPantsMat);
+    pelvisMesh.position.set(0, -0.07, 0);
+    pelvisMesh.castShadow = true;
+    this.chestGroup.add(pelvisMesh);
 
     // (B) Head, Neck, Styled Hair, Tactical Comms Headset & Mirrored Shades
     this.headGroup = new THREE.Group();
@@ -276,9 +311,13 @@ export class PlayerController {
     const bootFootGeo = new THREE.BoxGeometry(0.22, 0.16, 0.38);
     const bootLugSoleGeo = new THREE.BoxGeometry(0.24, 0.06, 0.40);
 
-    // Left Leg Hierarchy
+    // Left Leg Hierarchy (hip pivot at y=0.95 seamlessly meets pelvis at y=0.93)
     this.leftLegGroup = new THREE.Group();
-    this.leftLegGroup.position.set(-0.25, 0.95, 0);
+    this.leftLegGroup.position.set(-0.22, 0.95, 0);
+
+    const leftHipJoint = new THREE.Mesh(new THREE.SphereGeometry(0.155, 10, 8), cargoPantsMat);
+    leftHipJoint.position.y = 0;
+    this.leftLegGroup.add(leftHipJoint);
 
     const leftThigh = new THREE.Mesh(legThighGeo, cargoPantsMat);
     leftThigh.position.y = -0.25;
@@ -311,7 +350,11 @@ export class PlayerController {
 
     // Right Leg Hierarchy
     this.rightLegGroup = new THREE.Group();
-    this.rightLegGroup.position.set(0.25, 0.95, 0);
+    this.rightLegGroup.position.set(0.22, 0.95, 0);
+
+    const rightHipJoint = new THREE.Mesh(new THREE.SphereGeometry(0.155, 10, 8), cargoPantsMat);
+    rightHipJoint.position.y = 0;
+    this.rightLegGroup.add(rightHipJoint);
 
     const rightThigh = new THREE.Mesh(legThighGeo, cargoPantsMat);
     rightThigh.position.y = -0.25;
@@ -348,17 +391,84 @@ export class PlayerController {
 
     this.characterGroup.add(this.rightLegGroup);
 
-    this.characterGroup.add(this.rightLegGroup);
-
     this.characterGroup.position.copy(this.playerPosition);
 
-    // 2. Setup Keyboard & Mouse Listeners
+    // 2. Setup Keyboard, Mouse, Wheel & Touch Listeners
     this.setupInputs();
   }
 
+  public setVirtualKey(code: string, active: boolean) {
+    this.keys[code] = active;
+  }
+
+  public triggerEnterExitVehicle() {
+    this.toggleVehicleEnterExit();
+  }
+
+  public cycleCameraMode() {
+    this.cameraMode = (this.cameraMode + 1) % 3;
+    const names = ['CHASE', 'SPORT', 'WIDE'];
+    this.stats.cameraModeName = names[this.cameraMode];
+    this.manualLookTimer = 0;
+  }
+
+  public snapCameraBehindTarget() {
+    const heading = this.inVehicle && this.activeVehicle ? this.activeVehicle.heading : this.playerHeading;
+    this.camYaw = heading + Math.PI;
+    this.camPitch = 0.22;
+    this.manualLookTimer = 0;
+  }
+
+  public requestPointerLock() {
+    const el = this.canvasElement;
+    if (!el || typeof el.requestPointerLock !== 'function') {
+      this.pointerLockBlocked = true;
+      return;
+    }
+    if (document.pointerLockElement === el) return;
+    try {
+      const result = el.requestPointerLock() as unknown as Promise<void> | undefined;
+      if (result && typeof result.catch === 'function') {
+        result.catch(() => {
+          this.pointerLockBlocked = true;
+        });
+      }
+    } catch {
+      this.pointerLockBlocked = true;
+    }
+  }
+
+  public exitPointerLock() {
+    if (document.pointerLockElement && typeof document.exitPointerLock === 'function') {
+      try {
+        document.exitPointerLock();
+      } catch {
+        // Ignore browser exit errors
+      }
+    }
+  }
+
+  public syncClockFromCycle(timeCycle: number) {
+    const totalMinutes = Math.floor(((timeCycle % 1) + 1) % 1 * 1440);
+    const hrs = Math.floor(totalMinutes / 60);
+    const mins = totalMinutes % 60;
+    this.stats.clockTime = `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}`;
+    if (hrs >= 5 && hrs < 8) this.stats.timeOfDayLabel = 'DAWN';
+    else if (hrs >= 8 && hrs < 17) this.stats.timeOfDayLabel = 'DAY';
+    else if (hrs >= 17 && hrs < 20) this.stats.timeOfDayLabel = 'SUNSET';
+    else this.stats.timeOfDayLabel = 'NIGHT';
+  }
+
   private setupInputs() {
-    window.addEventListener('keydown', (e) => {
+    const preventKeys = new Set(['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']);
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (preventKeys.has(e.code)) {
+        e.preventDefault();
+      }
+      const wasDown = this.keys[e.code];
       this.keys[e.code] = true;
+      if (wasDown) return;
 
       // Enter / Exit Vehicle (F or Enter)
       if (e.code === 'KeyF' || e.code === 'Enter') {
@@ -368,6 +478,11 @@ export class PlayerController {
       // Interact with nearby Door (E)
       if (e.code === 'KeyE') {
         this.interactWithNearbyDoor();
+      }
+
+      // Cycle Camera Angle (V always, or C when not descending in helicopter)
+      if (e.code === 'KeyV' || (e.code === 'KeyC' && (!this.inVehicle || this.activeVehicle?.type !== 'helicopter'))) {
+        this.cycleCameraMode();
       }
 
       // Car Horn (H)
@@ -386,61 +501,227 @@ export class PlayerController {
         this.playerVelocity.y = 7.5;
         gameAudio.playJumpSound();
       }
-    });
+    };
 
-    window.addEventListener('keyup', (e) => {
+    const onKeyUp = (e: KeyboardEvent) => {
       this.keys[e.code] = false;
-    });
+    };
 
-    // Smooth mouse drag look, pointer lock, and touch look
+    const clearAllKeys = () => {
+      this.keys = {};
+    };
+
+    // PC Pointer Lock + Smooth Mouse Look + Drag Fallback + Scroll Zoom + Touch Look
     let isDragging = false;
     let prevMouseX = 0;
     let prevMouseY = 0;
+    let hasFreeCursorSample = false;
 
-    window.addEventListener('mousedown', (e) => {
+    const onPointerLockChange = () => {
+      const locked = !!document.pointerLockElement;
+      this.stats.isPointerLocked = locked;
+      this.onPointerLockChange?.(locked);
+      if (locked) {
+        this.pointerLockBlocked = false;
+      }
+    };
+
+    const onPointerLockError = () => {
+      this.pointerLockBlocked = true;
+    };
+
+    const onMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.tagName !== 'CANVAS') return;
+
+      // Attach PC mouse motion to camera via Pointer Lock on canvas click during gameplay
+      if (this.isPlaying && !document.pointerLockElement && !this.pointerLockBlocked) {
+        this.requestPointerLock();
+      }
+
       isDragging = true;
       prevMouseX = e.clientX;
       prevMouseY = e.clientY;
-    });
+    };
 
-    window.addEventListener('mouseup', () => {
+    const onMouseUp = () => {
       isDragging = false;
-    });
+    };
 
-    window.addEventListener('mousemove', (e) => {
+    const onMouseMove = (e: MouseEvent) => {
+      if (!this.isPlaying) {
+        hasFreeCursorSample = false;
+        return;
+      }
+
       if (document.pointerLockElement) {
-        this.camYaw -= e.movementX * 0.0035;
-        this.camPitch = Math.max(-0.25, Math.min(1.15, this.camPitch + e.movementY * 0.0035));
-      } else if (isDragging || e.buttons > 0) {
-        const dx = e.movementX || (e.clientX - prevMouseX);
-        const dy = e.movementY || (e.clientY - prevMouseY);
+        // Native 1:1 PC Pointer Lock mouse motion (clamped against rare browser spike jumps)
+        const mx = THREE.MathUtils.clamp(e.movementX, -140, 140);
+        const my = THREE.MathUtils.clamp(e.movementY, -140, 140);
+        this.camYaw -= mx * 0.0028;
+        this.camPitch = Math.max(-0.22, Math.min(1.08, this.camPitch + my * 0.0024));
+        this.manualLookTimer = 1.6;
+      } else if (isDragging && e.buttons > 0) {
+        const dx = e.clientX - prevMouseX;
+        const dy = e.clientY - prevMouseY;
         prevMouseX = e.clientX;
         prevMouseY = e.clientY;
-        this.camYaw -= dx * 0.004;
-        this.camPitch = Math.max(-0.25, Math.min(1.15, this.camPitch + dy * 0.004));
+        if (Math.abs(dx) < 120 && Math.abs(dy) < 120) {
+          this.camYaw -= dx * 0.0045;
+          this.camPitch = Math.max(-0.22, Math.min(1.08, this.camPitch + dy * 0.0042));
+          this.manualLookTimer = 1.6;
+        }
+      } else if (this.pointerLockBlocked && (e.target as HTMLElement | null)?.tagName === 'CANVAS') {
+        // Seamless PC mouse-look fallback if browser/iframe sandbox blocks Pointer Lock
+        if (hasFreeCursorSample) {
+          const dx = e.clientX - prevMouseX;
+          const dy = e.clientY - prevMouseY;
+          if (Math.abs(dx) < 90 && Math.abs(dy) < 90) {
+            this.camYaw -= dx * 0.0038;
+            this.camPitch = Math.max(-0.22, Math.min(1.08, this.camPitch + dy * 0.0032));
+            this.manualLookTimer = 1.4;
+          }
+        }
+        prevMouseX = e.clientX;
+        prevMouseY = e.clientY;
+        hasFreeCursorSample = true;
+      } else {
+        hasFreeCursorSample = false;
       }
-    });
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.tagName !== 'CANVAS') return;
+      this.camZoomScale = THREE.MathUtils.clamp(this.camZoomScale + e.deltaY * 0.0007, 0.65, 1.55);
+    };
+
+    const onContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.tagName === 'CANVAS') {
+        e.preventDefault();
+      }
+    };
 
     // Touch swipe look controls for mobile / touch devices
     let touchStartX = 0;
     let touchStartY = 0;
-    window.addEventListener('touchstart', (e) => {
-      if (e.touches.length > 0) {
-        touchStartX = e.touches[0].clientX;
-        touchStartY = e.touches[0].clientY;
-      }
-    }, { passive: true });
+    let activeTouchId: number | null = null;
 
-    window.addEventListener('touchmove', (e) => {
-      if (e.touches.length > 0) {
-        const dx = e.touches[0].clientX - touchStartX;
-        const dy = e.touches[0].clientY - touchStartY;
-        touchStartX = e.touches[0].clientX;
-        touchStartY = e.touches[0].clientY;
-        this.camYaw -= dx * 0.005;
-        this.camPitch = Math.max(-0.25, Math.min(1.15, this.camPitch + dy * 0.005));
+    const onTouchStart = (e: TouchEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.tagName !== 'CANVAS') return;
+      if (e.changedTouches.length > 0 && activeTouchId === null) {
+        const t = e.changedTouches[0];
+        activeTouchId = t.identifier;
+        touchStartX = t.clientX;
+        touchStartY = t.clientY;
       }
-    }, { passive: true });
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (activeTouchId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.identifier === activeTouchId) {
+          const dx = t.clientX - touchStartX;
+          const dy = t.clientY - touchStartY;
+          touchStartX = t.clientX;
+          touchStartY = t.clientY;
+          this.camYaw -= dx * 0.0055;
+          this.camPitch = Math.max(-0.2, Math.min(1.1, this.camPitch + dy * 0.0055));
+          this.manualLookTimer = 1.8;
+          break;
+        }
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === activeTouchId) {
+          activeTouchId = null;
+          break;
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', clearAllKeys);
+    document.addEventListener('visibilitychange', clearAllKeys);
+    document.addEventListener('pointerlockchange', onPointerLockChange);
+    document.addEventListener('pointerlockerror', onPointerLockError);
+    window.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('wheel', onWheel, { passive: true });
+    window.addEventListener('contextmenu', onContextMenu);
+    window.addEventListener('touchstart', onTouchStart, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchend', onTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    this.cleanupInputs = () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', clearAllKeys);
+      document.removeEventListener('visibilitychange', clearAllKeys);
+      document.removeEventListener('pointerlockchange', onPointerLockChange);
+      document.removeEventListener('pointerlockerror', onPointerLockError);
+      window.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('contextmenu', onContextMenu);
+      window.removeEventListener('touchstart', onTouchStart);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEnd);
+      window.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }
+
+  public dispose() {
+    this.exitPointerLock();
+    this.cleanupInputs?.();
+    this.cleanupInputs = null;
+  }
+
+  // Enforce invisible coastal perimeter barrier (100m beyond all coastlines: City + Extended Eastern 100km Valley)
+  private enforceCoastalBarrier(pos: THREE.Vector3): boolean {
+    const inCity =
+      pos.x >= COAST_BARRIER_CITY.minX &&
+      pos.x <= COAST_BARRIER_CITY.maxX &&
+      pos.z >= COAST_BARRIER_CITY.minZ &&
+      pos.z <= COAST_BARRIER_CITY.maxZ;
+    const inEast =
+      pos.x >= COAST_BARRIER_EAST.minX &&
+      pos.x <= COAST_BARRIER_EAST.maxX &&
+      pos.z >= COAST_BARRIER_EAST.minZ &&
+      pos.z <= COAST_BARRIER_EAST.maxZ;
+
+    let hitBarrier = false;
+    if (!inCity && !inEast) {
+      hitBarrier = true;
+      const cx1 = Math.max(COAST_BARRIER_CITY.minX, Math.min(COAST_BARRIER_CITY.maxX, pos.x));
+      const cz1 = Math.max(COAST_BARRIER_CITY.minZ, Math.min(COAST_BARRIER_CITY.maxZ, pos.z));
+      const d1 = (pos.x - cx1) ** 2 + (pos.z - cz1) ** 2;
+
+      const cx2 = Math.max(COAST_BARRIER_EAST.minX, Math.min(COAST_BARRIER_EAST.maxX, pos.x));
+      const cz2 = Math.max(COAST_BARRIER_EAST.minZ, Math.min(COAST_BARRIER_EAST.maxZ, pos.z));
+      const d2 = (pos.x - cx2) ** 2 + (pos.z - cz2) ** 2;
+
+      if (d1 <= d2) {
+        pos.x = cx1;
+        pos.z = cz1;
+      } else {
+        pos.x = cx2;
+        pos.z = cz2;
+      }
+    }
+
+    const coastOutDist = getDistanceOutsideCoast(pos.x, pos.z);
+    this.stats.nearWorldBoundary = coastOutDist >= 94;
+    return hitBarrier;
   }
 
   private activeDoors: InteractiveDoor[] = [];
@@ -450,16 +731,22 @@ export class PlayerController {
     this.isSprinting = !!(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
     this.activeDoors = doors;
 
-    // Advance 24-hour Los Santos world clock (1 game hour = 20 real seconds)
-    this.clockMinutes = (this.clockMinutes + delta * 3.0) % 1440;
-    const hrs = Math.floor(this.clockMinutes / 60);
-    const mins = Math.floor(this.clockMinutes % 60);
-    this.stats.clockTime = `${hrs.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}`;
-
     if (this.inVehicle && this.activeVehicle) {
       this.updateVehicleDriving(delta);
       this.stats.nearDoorPrompt = null;
+      this.stats.nearVehiclePrompt = null;
     } else {
+      // Strictly silence vehicle engine audio whenever the player is NOT driving
+      gameAudio.stopVehicleEngine();
+      // Smooth keyboard camera orbit on foot with Q/E (when not interacting with a door)
+      if (this.keys['KeyQ']) {
+        this.camYaw += delta * 2.1;
+        this.manualLookTimer = 1.2;
+      }
+      if (this.keys['KeyE'] && !this.nearestDoor) {
+        this.camYaw -= delta * 2.1;
+        this.manualLookTimer = 1.2;
+      }
       this.updateOnFootMovement(delta, vehicles);
       this.checkDoorProximity(doors);
     }
@@ -614,24 +901,43 @@ export class PlayerController {
         this.currentSpeed *= 0.5;
       }
 
-      // Natural limb swing with articulated knee flex
-      const animRate = this.isSprinting ? 18.0 : 10.0;
+      // Natural limb swing with mountain climbing / downhill bracing kinematics
+      const climbAheadX = this.playerPosition.x + Math.sin(this.playerHeading) * 0.9;
+      const climbAheadZ = this.playerPosition.z + Math.cos(this.playerHeading) * 0.9;
+      const climbBehindX = this.playerPosition.x - Math.sin(this.playerHeading) * 0.9;
+      const climbBehindZ = this.playerPosition.z - Math.cos(this.playerHeading) * 0.9;
+      const slopeAngle = Math.atan2(
+        this.sampleGroundHeight(climbAheadX, climbAheadZ) - this.sampleGroundHeight(climbBehindX, climbBehindZ),
+        1.8
+      );
+      const isClimbingUp = slopeAngle > 0.08;
+      const isDescending = slopeAngle < -0.08;
+
+      const animRate = (this.isSprinting ? 18.0 : 10.0) * (isClimbingUp ? 0.88 : (isDescending ? 1.15 : 1.0));
       this.walkCycle += delta * animRate;
-      const swing = Math.sin(this.walkCycle) * (this.isSprinting ? 0.95 : 0.52);
+      const baseSwing = this.isSprinting ? 0.95 : 0.52;
+      const swing = Math.sin(this.walkCycle) * (isClimbingUp ? baseSwing * 1.15 : baseSwing);
+      // Higher knee lift when climbing up a mountain slope
+      const climbKneeLift = isClimbingUp ? Math.min(0.45, slopeAngle * 0.85) : 0;
 
-      this.leftLegGroup.rotation.x = swing;
-      this.rightLegGroup.rotation.x = -swing;
-      this.leftCalf.rotation.x = Math.max(0, -swing * 0.95);
-      this.rightCalf.rotation.x = Math.max(0, swing * 0.95);
+      this.leftLegGroup.rotation.x = swing + (swing > 0 ? climbKneeLift : 0);
+      this.rightLegGroup.rotation.x = -swing + (-swing > 0 ? climbKneeLift : 0);
+      this.leftCalf.rotation.x = Math.max(0, -swing * 0.95) + climbKneeLift * 0.45;
+      this.rightCalf.rotation.x = Math.max(0, swing * 0.95) + climbKneeLift * 0.45;
 
-      this.leftArmGroup.rotation.x = -swing * 0.85;
-      this.rightArmGroup.rotation.x = swing * 0.85;
+      const armDrive = isClimbingUp ? 1.05 : 0.85;
+      this.leftArmGroup.rotation.x = -swing * armDrive;
+      this.rightArmGroup.rotation.x = swing * armDrive;
 
-      // Forward sprint lean (Free Fire athletic running posture)
+      // Realistic mountain climbing forward torso lean & downhill backward bracing posture
+      const baseLean = this.isSprinting ? 0.20 : 0.06;
+      const slopeLean = isClimbingUp
+        ? THREE.MathUtils.clamp(slopeAngle * 0.95, 0, 0.42)
+        : (isDescending ? THREE.MathUtils.clamp(slopeAngle * 0.55, -0.22, 0) : 0);
       this.chestGroup.rotation.x = THREE.MathUtils.damp(
         this.chestGroup.rotation.x,
-        this.isSprinting ? 0.20 : 0.06,
-        14.0,
+        baseLean + slopeLean,
+        12.0,
         delta
       );
 
@@ -701,16 +1007,16 @@ export class PlayerController {
       }
     }
 
-    // Landing Compression Recovery
+    // Landing Compression Recovery (preserves 0.95m hip pivot height so legs stay seamlessly attached to torso!)
     if (this.landingImpact > 0.01) {
       this.landingImpact = THREE.MathUtils.damp(this.landingImpact, 0, 12.0, delta);
-      this.chestGroup.position.y = 1.0 - this.landingImpact * 0.22;
-      this.leftLegGroup.position.y = -this.landingImpact * 0.12;
-      this.rightLegGroup.position.y = -this.landingImpact * 0.12;
+      this.chestGroup.position.y = 1.0 - this.landingImpact * 0.16;
+      this.leftLegGroup.position.y = 0.95 - this.landingImpact * 0.10;
+      this.rightLegGroup.position.y = 0.95 - this.landingImpact * 0.10;
     } else {
       this.chestGroup.position.y = 1.0;
-      this.leftLegGroup.position.y = 0;
-      this.rightLegGroup.position.y = 0;
+      this.leftLegGroup.position.y = 0.95;
+      this.rightLegGroup.position.y = 0.95;
     }
 
     // Swimming posture and arm stroke when swimming in the ocean
@@ -721,9 +1027,10 @@ export class PlayerController {
       this.rightArmGroup.rotation.x = -stroke;
     }
 
-    // World Boundary Clamping (Extends across vast 3D ocean in all 360 degrees)
-    this.playerPosition.x = Math.max(-2000, Math.min(2000, this.playerPosition.x));
-    this.playerPosition.z = Math.max(-2000, Math.min(2000, this.playerPosition.z));
+    // Invisible Coastal Perimeter Barrier (100m outside sea coastline around the entire city)
+    if (this.enforceCoastalBarrier(this.playerPosition)) {
+      this.currentSpeed *= 0.25;
+    }
 
     this.characterGroup.position.copy(this.playerPosition);
 
@@ -850,10 +1157,11 @@ export class PlayerController {
       v.rollAngle = THREE.MathUtils.damp(v.rollAngle ?? 0, 0, 8.0, delta);
     }
 
-    // World Boundaries
-    v.position.x = Math.max(-1800, Math.min(1800, v.position.x));
-    v.position.z = Math.max(-1800, Math.min(1800, v.position.z));
-    v.position.y = Math.min(450, v.position.y); // Ceiling: 450m
+    // Invisible Coastal Perimeter Barrier (100m beyond sea coastline) & Altitude Ceiling
+    if (this.enforceCoastalBarrier(v.position)) {
+      v.speed *= 0.4;
+    }
+    v.position.y = Math.min(320, v.position.y); // Ceiling: 320m
 
     // Update Three.js transforms
     v.group.position.copy(v.position);
@@ -881,7 +1189,8 @@ export class PlayerController {
     this.stats.rpm = Math.round((v.rotorRpm ?? 0) * 10);
 
     this.playerPosition.copy(v.position);
-    gameAudio.updateVehicleEngine(speedKmh, true, this.stats.gear, this.stats.rpm, 'helicopter');
+    const heloThrottle = Boolean(collectiveUp || pitchForward || pitchBack || rollLeft || rollRight);
+    gameAudio.updateVehicleEngine(speedKmh, true, this.stats.gear, this.stats.rpm, 'helicopter', heloThrottle);
   }
 
   // --- Vehicle Driving with Realistic Suspension, Marine Hydrodynamics & Motorcycle Lean ---
@@ -955,40 +1264,44 @@ export class PlayerController {
     const speedRatio = Math.min(1.0, Math.abs(v.speed) / v.maxSpeed);
     const speedKmh = Math.round(Math.abs(v.speed) * 3.6);
 
-    // 1. Steering Geometry with Speed-Sensitive Steering Lock
-    const maxLock = isBoat ? 0.38 : (isBike ? 0.48 : THREE.MathUtils.lerp(0.58, 0.22, speedRatio));
+    // 1. Steering Geometry with Responsive Low-Speed Lock & High-Speed Precision
+    const maxLock = isBoat ? 0.42 : (isBike ? 0.50 : THREE.MathUtils.lerp(0.62, 0.24, speedRatio));
     const targetSteerAngle = (steerLeft - steerRight) * maxLock;
-    v.steerAngle = THREE.MathUtils.damp(v.steerAngle ?? 0, targetSteerAngle, isBoat ? 5.5 : (isBike ? 14.0 : 11.0), delta);
+    v.steerAngle = THREE.MathUtils.damp(v.steerAngle ?? 0, targetSteerAngle, isBoat ? 6.0 : (isBike ? 15.0 : 13.0), delta);
 
     // Articulate front steering pivots or bike fork
     if (v.frontLeftSteerPivot) v.frontLeftSteerPivot.rotation.y = v.steerAngle;
     if (v.frontRightSteerPivot) v.frontRightSteerPivot.rotation.y = v.steerAngle;
     if (v.forkPivot) v.forkPivot.rotation.y = v.steerAngle * 0.7;
 
-    // 2. Acceleration, Braking and Aerodynamic / Hydrodynamic Drag
+    // 2. Acceleration, M-Sport Turbo Boost (Shift), Braking and Aerodynamic Drag
+    const boostActive = !isBoat && !isBike && (this.keys['ShiftLeft'] || this.keys['ShiftRight']) ? 1 : 0;
+    const effectiveMaxSpeed = boostActive ? v.maxSpeed * 1.18 : v.maxSpeed;
+    const effectiveAccel = boostActive ? v.accel * 1.38 : v.accel;
+
     const prevSpeed = v.speed;
     if (throttle) {
-      const resistance = 1.0 - Math.pow(speedRatio, 1.8) * (isBoat ? 0.32 : 0.42);
-      v.speed = Math.min(v.maxSpeed, v.speed + v.accel * resistance * delta);
+      const resistance = 1.0 - Math.pow(speedRatio, 1.8) * (isBoat ? 0.30 : 0.38);
+      v.speed = Math.min(effectiveMaxSpeed, v.speed + effectiveAccel * resistance * delta);
     } else if (brake) {
-      if (v.speed > 1.0) {
-        v.speed = Math.max(0, v.speed - v.accel * (isBoat ? 1.5 : (isBike ? 2.2 : 1.8)) * delta);
+      if (v.speed > 0.6) {
+        v.speed = Math.max(0, v.speed - v.accel * (isBoat ? 1.6 : (isBike ? 2.4 : 2.3)) * delta);
       } else {
-        v.speed = Math.max(isBoat ? -8 : (isBike ? -8 : -20), v.speed - v.accel * (isBoat ? 0.6 : 0.7) * delta);
+        v.speed = Math.max(isBoat ? -10 : (isBike ? -8 : -22), v.speed - v.accel * (isBoat ? 0.7 : 0.85) * delta);
       }
     } else {
-      v.speed = THREE.MathUtils.damp(v.speed, 0, isBoat ? 0.85 : 1.35, delta);
+      v.speed = THREE.MathUtils.damp(v.speed, 0, isBoat ? 0.9 : 1.55, delta);
     }
 
-    // Handbrake / Reverse Thruster
-    if (handbrake && Math.abs(v.speed) > 5) {
-      v.speed = THREE.MathUtils.damp(v.speed, 0, isBoat ? 3.0 : (isBike ? 5.5 : 3.8), delta);
+    // Handbrake / Power Slide
+    if (handbrake && Math.abs(v.speed) > 4) {
+      v.speed = THREE.MathUtils.damp(v.speed, 0, isBoat ? 3.2 : (isBike ? 5.5 : 4.2), delta);
     }
 
     // 3. Realistic Lateral Friction Circle, Drift Slip & Tire Smoke
     if (!isBoat) {
-      const isDriftingNow = (handbrake && Math.abs(v.speed) > 6) || (Math.abs(v.steerAngle) > 0.22 && speedKmh > 36);
-      v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, isDriftingNow ? 1.0 : 0.0, isDriftingNow ? 8.0 : 3.5, delta);
+      const isDriftingNow = (handbrake && Math.abs(v.speed) > 6) || (Math.abs(v.steerAngle) > 0.24 && speedKmh > 42);
+      v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, isDriftingNow ? 1.0 : 0.0, isDriftingNow ? 8.0 : 4.0, delta);
 
       if (v.driftSlip > 0.28) {
         this.stats.isDrifting = true;
@@ -1018,12 +1331,12 @@ export class PlayerController {
       this.stats.isDrifting = false;
     }
 
-    // Yaw heading steering with drift oversteer / rudder multiplier
-    if (Math.abs(v.speed) > 0.3) {
+    // Yaw heading steering with nimble low-speed turning & drift oversteer
+    if (Math.abs(v.speed) > 0.25) {
       const turnMultiplier = v.speed >= 0 ? 1 : -1;
       const turnEffect = isBoat
-        ? (speedRatio * 0.75 + 0.35)
-        : (1.0 + (v.driftSlip ?? 0) * 0.65) * (speedRatio * 0.6 + 0.4);
+        ? (speedRatio * 0.75 + 0.40)
+        : (1.0 + (v.driftSlip ?? 0) * 0.6) * (speedRatio * 0.48 + 0.55);
       v.heading += v.steerAngle * v.turnSpeed * turnEffect * turnMultiplier * delta;
     }
 
@@ -1231,17 +1544,13 @@ export class PlayerController {
         v.position.z = candZ;
       }
 
-      // 3. Open Ocean Abyss Limitation & Boundary Current
-      const distFromIslandCenter = Math.hypot(v.position.x - 45, v.position.z - 5);
-      if (distFromIslandCenter > 1100) {
+      // 3. Invisible Coastal Perimeter Barrier (100m outside sea coastline)
+      const hitOceanBarrier = this.enforceCoastalBarrier(v.position);
+      if (hitOceanBarrier) {
         this.stats.isBoatInAbyss = true;
-        // Heavy open-ocean current gently turns boat back toward island if beyond 1350m
-        if (distFromIslandCenter > 1350) {
-          const angleToCenter = Math.atan2(45 - v.position.x, 5 - v.position.z);
-          v.heading = THREE.MathUtils.damp(v.heading, angleToCenter, 1.2, delta);
-        }
+        v.speed = THREE.MathUtils.damp(v.speed, 0, 8.0, delta);
       } else {
-        this.stats.isBoatInAbyss = false;
+        this.stats.isBoatInAbyss = !!this.stats.nearWorldBoundary;
       }
 
       // Dynamic ocean wave buoyancy & hull immersion
@@ -1254,7 +1563,7 @@ export class PlayerController {
       this.prevVehicleSpeed = v.speed;
       this.playerPosition.copy(v.position);
       this.stats.speedKmh = Math.round(Math.abs(v.speed) * 3.6);
-      gameAudio.updateVehicleEngine(this.stats.speedKmh, true, v.gear, v.rpm, 'boat');
+      gameAudio.updateVehicleEngine(this.stats.speedKmh, true, v.gear, v.rpm, 'boat', Boolean(throttle || brake));
       return;
     }
 
@@ -1288,15 +1597,59 @@ export class PlayerController {
     v.position.x = resolved.x;
     v.position.z = resolved.z;
 
-    // Boundaries (Expanded for vast open forest and island exploration)
-    v.position.x = Math.max(-540, Math.min(540, v.position.x));
-    v.position.z = Math.max(-540, Math.min(540, v.position.z));
+    // Invisible Coastal Perimeter Barrier (100m outside sea coastline)
+    if (this.enforceCoastalBarrier(v.position)) {
+      v.speed *= 0.35;
+    }
 
-    // Ground following with slight suspension clearance
-    const groundY = this.sampleGroundHeight(v.position.x, v.position.z);
-    v.position.y = groundY + (isBike ? 0.08 : 0.15);
+    // 4-Wheel Terrain-Aligned Mountain Climbing & Descending Kinematics (Nose tilts UP climbing, levels at peak, tilts DOWN descending!)
+    const sinH = Math.sin(v.heading);
+    const cosH = Math.cos(v.heading);
+    const halfWheelbase = isBike ? 0.85 : 1.55;
+    const halfTrack = isBike ? 0.28 : 0.92;
+
+    // Local +Z = (sinH, cosH) front, Local +X = (cosH, -sinH) left
+    const flY = this.sampleGroundHeight(v.position.x + sinH * halfWheelbase + cosH * halfTrack, v.position.z + cosH * halfWheelbase - sinH * halfTrack);
+    const frY = this.sampleGroundHeight(v.position.x + sinH * halfWheelbase - cosH * halfTrack, v.position.z + cosH * halfWheelbase + sinH * halfTrack);
+    const rlY = this.sampleGroundHeight(v.position.x - sinH * halfWheelbase + cosH * halfTrack, v.position.z - cosH * halfWheelbase - sinH * halfTrack);
+    const rrY = this.sampleGroundHeight(v.position.x - sinH * halfWheelbase - cosH * halfTrack, v.position.z - cosH * halfWheelbase + sinH * halfTrack);
+
+    const frontAvgY = (flY + frY) * 0.5;
+    const rearAvgY = (rlY + rrY) * 0.5;
+    const leftAvgY = (flY + rlY) * 0.5;
+    const rightAvgY = (frY + rrY) * 0.5;
+    const centerGroundY = this.sampleGroundHeight(v.position.x, v.position.z);
+    const avgWheelY = Math.max(centerGroundY - 0.12, (frontAvgY + rearAvgY) * 0.5);
+
+    // Negative X-rotation tilts front (+Z) UP when climbing; positive X-rotation tilts nose DOWN when descending!
+    const targetTerrainPitch = THREE.MathUtils.clamp(-Math.atan2(frontAvgY - rearAvgY, halfWheelbase * 2), -0.58, 0.58);
+    const targetTerrainRoll = THREE.MathUtils.clamp(Math.atan2(leftAvgY - rightAvgY, halfTrack * 2), -0.38, 0.38);
+
+    v.terrainPitch = THREE.MathUtils.damp(v.terrainPitch ?? 0, targetTerrainPitch, 12.0, delta);
+    v.terrainRoll = THREE.MathUtils.damp(v.terrainRoll ?? 0, targetTerrainRoll, 11.0, delta);
+
+    // Realistic mountain hill-climb gravity (slight pull going uphill, crisp acceleration going downhill)
+    const uphillSine = Math.sin(-v.terrainPitch);
+    if (Math.abs(uphillSine) > 0.04 && (Math.abs(v.speed) > 0.25 || throttle || brake)) {
+      v.speed -= uphillSine * 6.8 * delta;
+    }
+
+    // Apply full terrain-aligned YXZ orientation so ALL 4 tires hug mountain slopes cleanly
+    v.position.y = avgWheelY + (isBike ? 0.08 : 0.15);
     v.group.position.copy(v.position);
-    v.group.rotation.y = v.heading;
+    v.group.rotation.order = 'YXZ';
+    v.group.rotation.set(v.terrainPitch, v.heading, v.terrainRoll);
+
+    // Keep bike rider aligned with bike pitch & roll during mountain climbs/descents
+    if (isBike) {
+      this.characterGroup.position.set(v.position.x, v.position.y + 0.05, v.position.z);
+      this.characterGroup.rotation.order = 'YXZ';
+      this.characterGroup.rotation.set(
+        v.terrainPitch + v.bodyGroup.rotation.x,
+        v.heading,
+        v.terrainRoll + v.bodyGroup.rotation.z
+      );
+    }
 
     // Spin wheels according to true linear velocity
     v.wheels.forEach(wheel => {
@@ -1306,7 +1659,7 @@ export class PlayerController {
     this.prevVehicleSpeed = v.speed;
     this.playerPosition.copy(v.position);
     this.stats.speedKmh = speedKmh;
-    gameAudio.updateVehicleEngine(this.stats.speedKmh, true, v.gear, v.rpm, v.type);
+    gameAudio.updateVehicleEngine(this.stats.speedKmh, true, v.gear, v.rpm, v.type, Boolean(throttle || brake || boostActive));
   }
 
   // --- Solid Wall Collision Resolution with Sliding Normals & 3D Height Check ---
@@ -1416,6 +1769,8 @@ export class PlayerController {
       this.activeVehicle = null;
       this.stats.inVehicle = false;
       this.stats.vehicleType = 'none';
+      // Immediately cut vehicle engine sound the instant player exits the vehicle
+      gameAudio.stopVehicleEngine();
       gameAudio.playDoorSlam();
     } else {
       // Try to enter closest vehicle (within 8.5m for boat, 6.5m for helicopter, 4.5m for car/bike)
@@ -1427,6 +1782,8 @@ export class PlayerController {
         this.activeVehicle = this.closestVehicle;
         this.stats.inVehicle = true;
         this.stats.vehicleType = this.closestVehicle.type;
+        this.stats.nearVehiclePrompt = null;
+        this.manualLookTimer = 0;
         gameAudio.playDoorSlam();
       }
     }
@@ -1434,12 +1791,15 @@ export class PlayerController {
 
   private resetCharacterPose() {
     this.characterGroup.visible = true;
+    this.chestGroup.position.y = 1.0;
     this.chestGroup.rotation.set(0, 0, 0);
     this.headGroup.rotation.set(0, 0, 0);
     this.leftArmGroup.rotation.set(0, 0, 0);
     this.rightArmGroup.rotation.set(0, 0, 0);
     this.leftForearm.rotation.set(0, 0, 0);
     this.rightForearm.rotation.set(0, 0, 0);
+    this.leftLegGroup.position.y = 0.95;
+    this.rightLegGroup.position.y = 0.95;
     this.leftLegGroup.rotation.set(0, 0, 0);
     this.rightLegGroup.rotation.set(0, 0, 0);
     this.leftCalf.rotation.set(0, 0, 0);
@@ -1455,16 +1815,27 @@ export class PlayerController {
     let nearest: DriveableVehicle | null = null;
     let minDist = 999;
 
-    vehicles.forEach(v => {
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
       const d = this.playerPosition.distanceTo(v.position);
       if (d < minDist) {
         minDist = d;
         nearest = v;
       }
-    });
+    }
 
     this.closestVehicle = nearest;
     this.closestDistance = minDist;
+
+    if (nearest) {
+      const maxDist = nearest.type === 'boat' ? 8.5 : (nearest.type === 'helicopter' ? 6.5 : 4.8);
+      if (minDist < maxDist) {
+        const verb = nearest.type === 'helicopter' ? 'FLY' : (nearest.type === 'boat' ? 'PILOT' : (nearest.type === 'bike' ? 'RIDE' : 'DRIVE'));
+        this.stats.nearVehiclePrompt = `[F] ${verb} ${nearest.name.toUpperCase()}`;
+        return;
+      }
+    }
+    this.stats.nearVehiclePrompt = null;
   }
 
   // --- Multi-Surface & Staircase Terrain Height Sampling ---
@@ -1516,55 +1887,76 @@ export class PlayerController {
   }
 
   // --- Dynamic GTA Camera Following ---
-  // --- Dynamic GTA Camera with Speed FOV Zoom & Trauma Vibration ---
+  // --- Dynamic GTA Camera with Auto-Follow Driving, Presets, Scroll Zoom & Zero Per-Frame Allocations ---
   private updateCamera(delta: number) {
     const targetPos = this.inVehicle && this.activeVehicle
       ? this.activeVehicle.position
       : this.playerPosition;
 
+    if (this.manualLookTimer > 0) {
+      this.manualLookTimer = Math.max(0, this.manualLookTimer - delta);
+    }
+
+    // Smooth auto-follow camera behind vehicle heading when driving/flying (pauses during manual free-look)
+    if (this.inVehicle && this.activeVehicle && this.manualLookTimer <= 0) {
+      const targetYaw = this.activeVehicle.heading + Math.PI;
+      const yawDiff = Math.atan2(Math.sin(targetYaw - this.camYaw), Math.cos(targetYaw - this.camYaw));
+      const alignRate = Math.abs(this.activeVehicle.speed) > 1.5 || this.activeVehicle.type === 'helicopter' ? 4.8 : 2.2;
+      this.camYaw += yawDiff * Math.min(1.0, delta * alignRate);
+      const desiredPitch = this.cameraMode === 1 ? 0.15 : 0.22;
+      this.camPitch = THREE.MathUtils.damp(this.camPitch, desiredPitch, 3.0, delta);
+    }
+
     const isBoat = this.inVehicle && this.activeVehicle?.type === 'boat';
     const isHelo = this.inVehicle && this.activeVehicle?.type === 'helicopter';
-    const followDist = isHelo ? 16.5 : (isBoat ? 18.0 : (this.inVehicle ? 8.6 : 4.8));
-    const followHeight = isHelo ? 5.2 : (isBoat ? 6.5 : (this.inVehicle ? 3.4 : 2.0));
+    const modeDistMult = this.cameraMode === 1 ? 0.72 : (this.cameraMode === 2 ? 1.35 : 1.0);
+    const modeHeightMult = this.cameraMode === 1 ? 0.78 : (this.cameraMode === 2 ? 1.25 : 1.0);
+    const baseDist = isHelo ? 15.5 : (isBoat ? 17.0 : (this.inVehicle ? 7.8 : 4.8));
+    const baseHeight = isHelo ? 4.8 : (isBoat ? 6.0 : (this.inVehicle ? 2.7 : 2.0));
+    const followDist = baseDist * modeDistMult * this.camZoomScale;
+    const followHeight = baseHeight * modeHeightMult;
 
     // Dynamic FOV Zoom based on Velocity
     const targetFov = this.inVehicle
-      ? 55 + (this.stats.speedKmh / 160) * 19
+      ? 55 + Math.min(20, (this.stats.speedKmh / 160) * 18)
       : (this.isSprinting ? 62 : 55);
-    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.5, delta);
-    this.camera.updateProjectionMatrix();
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5.0, delta);
+      this.camera.updateProjectionMatrix();
+    }
 
     // Camera Trauma Vibration (Screen shake from collisions or high falls)
     this.cameraTrauma = Math.max(0, this.cameraTrauma - delta * 1.8);
     const shake = this.cameraTrauma * this.cameraTrauma;
-    const shakeX = (Math.random() - 0.5) * shake * 0.75;
-    const shakeY = (Math.random() - 0.5) * shake * 0.75;
-    const shakeZ = (Math.random() - 0.5) * shake * 0.75;
+    const shakeX = shake > 0.001 ? (Math.random() - 0.5) * shake * 0.7 : 0;
+    const shakeY = shake > 0.001 ? (Math.random() - 0.5) * shake * 0.7 : 0;
+    const shakeZ = shake > 0.001 ? (Math.random() - 0.5) * shake * 0.7 : 0;
 
-    // Camera offset behind player based on camYaw and camPitch
-    const offsetX = Math.sin(this.camYaw) * Math.cos(this.camPitch) * followDist;
-    const offsetZ = Math.cos(this.camYaw) * Math.cos(this.camPitch) * followDist;
+    // Camera offset behind target based on camYaw and camPitch
+    const cosPitch = Math.cos(this.camPitch);
+    const offsetX = Math.sin(this.camYaw) * cosPitch * followDist;
+    const offsetZ = Math.cos(this.camYaw) * cosPitch * followDist;
     const offsetY = Math.sin(this.camPitch) * followDist + followHeight;
 
-    const desiredCamPos = new THREE.Vector3(
+    this.desiredCamPos.set(
       targetPos.x + offsetX + shakeX,
       Math.max(0.6, targetPos.y + offsetY + shakeY),
       targetPos.z + offsetZ + shakeZ
     );
 
     // Smooth exponential damping
-    const followTightness = this.inVehicle ? 7.5 : 6.0;
-    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, desiredCamPos.x, followTightness, delta);
-    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, desiredCamPos.y, followTightness, delta);
-    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, desiredCamPos.z, followTightness, delta);
+    const followTightness = this.inVehicle ? 9.5 : 8.0;
+    this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, this.desiredCamPos.x, followTightness, delta);
+    this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.desiredCamPos.y, followTightness, delta);
+    this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this.desiredCamPos.z, followTightness, delta);
 
     // Look at player chest / car / boat / helicopter center
-    const lookTarget = new THREE.Vector3(
+    this.lookTarget.set(
       targetPos.x,
-      targetPos.y + (isHelo ? 1.2 : (isBoat ? 1.6 : (this.inVehicle ? 0.8 : 1.3))),
+      targetPos.y + (isHelo ? 1.2 : (isBoat ? 1.6 : (this.inVehicle ? 0.9 : 1.35))),
       targetPos.z
     );
-    this.camera.lookAt(lookTarget);
+    this.camera.lookAt(this.lookTarget);
   }
 
   // --- GTA Zone & Interior Room Detection ---
@@ -1574,14 +1966,34 @@ export class PlayerController {
     const z = this.playerPosition.z;
 
     if (this.inVehicle && this.activeVehicle?.type === 'boat') {
+      this.stats.onRaceTrack = false;
       this.stats.zoneName = 'Pacific Ocean - Open Marine Waters';
       return;
     }
 
-    if (x < -68 || x > 160 || z < -190 || z > 200) {
+    if (getDistanceOutsideCoast(x, z) > 0) {
+      this.stats.onRaceTrack = false;
       this.stats.zoneName = 'Endless Pacific Ocean';
       return;
     }
+
+    // Extended Eastern Parkland & 100+ KM Grand Racing Circuit Telemetry
+    if (x > 160) {
+      if (this.raceTrack) {
+        const info = this.raceTrack.getNearestTrackInfo(x, z);
+        this.stats.onRaceTrack = info.onTrack;
+        this.stats.trackKmMark = info.kmMark;
+        this.stats.trackTotalKm = this.raceTrack.totalLengthKm;
+        if (info.onTrack) {
+          this.stats.zoneName = `${this.raceTrack.totalLengthKm.toFixed(0)}KM Grand Racing Circuit · KM ${info.kmMark.toFixed(1)}`;
+          return;
+        }
+      }
+      this.stats.onRaceTrack = false;
+      this.stats.zoneName = 'Eastern Grand Parkland Valley';
+      return;
+    }
+    this.stats.onRaceTrack = false;
 
     // Inside any Downtown Enterable Infrastructure Building
     for (let i = 0; i < INFRASTRUCTURE_BUILDING_THEMES.length; i++) {
@@ -1635,11 +2047,14 @@ export class PlayerController {
 
   // Teleport player (used by GTA Pause Map fast travel)
   public teleport(x: number, z: number) {
-    const y = this.sampleGroundHeight(x, z);
-    this.playerPosition.set(x, y + 0.2, z);
+    const target = new THREE.Vector3(x, 0, z);
+    this.enforceCoastalBarrier(target);
+    const y = this.sampleGroundHeight(target.x, target.z);
+    this.playerPosition.set(target.x, y + 0.25, target.z);
     if (this.inVehicle && this.activeVehicle) {
-      this.activeVehicle.position.set(x, y + 0.2, z);
+      this.activeVehicle.position.set(target.x, y + 0.25, target.z);
       this.activeVehicle.group.position.copy(this.activeVehicle.position);
+      this.activeVehicle.speed = 0;
     }
     this.characterGroup.position.copy(this.playerPosition);
   }

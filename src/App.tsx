@@ -78,6 +78,8 @@ export default function App() {
       } else if (e.code === 'Escape' && gameMode === 'map') {
         setGameMode('playing');
         gtaSceneRef.current?.setGameMode('playing');
+      } else if (e.code === 'KeyT' && gameMode === 'playing') {
+        gtaSceneRef.current?.cycleTimeOfDay();
       }
     };
 
@@ -98,6 +100,12 @@ export default function App() {
   const handleClosePauseMap = () => {
     setGameMode('playing');
     gtaSceneRef.current?.setGameMode('playing');
+  };
+
+  const handleExitGame = () => {
+    gameAudio.stopAll();
+    setGameMode('title');
+    gtaSceneRef.current?.setGameMode('title');
   };
 
   const handleTeleportPlayer = (x: number, z: number) => {
@@ -145,6 +153,10 @@ export default function App() {
             onToggleMute={handleToggleMute}
             onToggleWantedLevel={handleToggleWantedLevel}
             onOpenPauseMap={handleOpenPauseMap}
+            onEnterExitVehicle={() => gtaSceneRef.current?.player.triggerEnterExitVehicle()}
+            onCycleCamera={() => gtaSceneRef.current?.player.cycleCameraMode()}
+            onCycleTimeOfDay={() => gtaSceneRef.current?.cycleTimeOfDay()}
+            onExitGame={handleExitGame}
           />
 
           {/* GTA 5 Radar / Minimap in Bottom-Left */}
@@ -164,6 +176,7 @@ export default function App() {
       <GTAPauseMap
         isOpen={gameMode === 'map'}
         onClose={handleClosePauseMap}
+        onExitGame={handleExitGame}
         playerX={playerPos.x}
         playerZ={playerPos.z}
         playerHeading={playerPos.heading}
