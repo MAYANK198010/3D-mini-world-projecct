@@ -68,6 +68,7 @@ export class PlayerController {
   private cameraTrauma: number = 0; // Impact camera vibration
   private footstepTimer: number = 0;
   private prevVehicleSpeed: number = 0;
+  private brakeStopHoldTimer: number = 0;
   private clockMinutes: number = 720; // 12:00 PM start
 
   // Input & Camera Control States
@@ -585,6 +586,7 @@ export class PlayerController {
     };
 
     const onMouseDown = (e: MouseEvent) => {
+      if (this.controlMode === 'mobile') return;
       const target = e.target as HTMLElement | null;
       if (target && target.tagName !== 'CANVAS') return;
 
@@ -603,7 +605,7 @@ export class PlayerController {
     };
 
     const onMouseMove = (e: MouseEvent) => {
-      if (!this.isPlaying) {
+      if (!this.isPlaying || this.controlMode === 'mobile') {
         hasFreeCursorSample = false;
         return;
       }
@@ -660,6 +662,7 @@ export class PlayerController {
     // Multi-touch safe swipe look controls for mobile / touch devices (never interferes with HUD buttons or joystick)
     let touchStartX = 0;
     let touchStartY = 0;
+    let touchLookEngaged = false;
     let activeTouchId: number | null = null;
 
     const onTouchStart = (e: TouchEvent) => {
@@ -671,6 +674,7 @@ export class PlayerController {
         activeTouchId = t.identifier;
         touchStartX = t.clientX;
         touchStartY = t.clientY;
+        touchLookEngaged = false;
       }
     };
 
@@ -679,14 +683,18 @@ export class PlayerController {
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.identifier === activeTouchId) {
-          e.preventDefault();
           const dx = t.clientX - touchStartX;
           const dy = t.clientY - touchStartY;
+          if (!touchLookEngaged) {
+            if (Math.hypot(dx, dy) < 6) break;
+            touchLookEngaged = true;
+          }
+          e.preventDefault();
           touchStartX = t.clientX;
           touchStartY = t.clientY;
-          this.camYaw -= dx * 0.0056;
-          this.camPitch = Math.max(-0.2, Math.min(1.1, this.camPitch + dy * 0.0048));
-          this.manualLookTimer = 1.8;
+          this.camYaw -= dx * 0.0052;
+          this.camPitch = Math.max(-0.2, Math.min(1.05, this.camPitch + dy * 0.0044));
+          this.manualLookTimer = 1.4;
           break;
         }
       }
@@ -696,6 +704,7 @@ export class PlayerController {
       for (let i = 0; i < e.changedTouches.length; i++) {
         if (e.changedTouches[i].identifier === activeTouchId) {
           activeTouchId = null;
+          touchLookEngaged = false;
           break;
         }
       }
@@ -1328,56 +1337,67 @@ export class PlayerController {
     const steerLeft = (this.keys['KeyA'] || this.keys['ArrowLeft']) ? 1 : 0;
     const steerRight = (this.keys['KeyD'] || this.keys['ArrowRight']) ? 1 : 0;
     const handbrake = this.keys['Space'] ? 1 : 0;
-    const boostKey = !isBoat && !isBike && (this.keys['ShiftLeft'] || this.keys['ShiftRight']) ? 1 : 0;
+    const boostKey = !isBoat && (this.keys['ShiftLeft'] || this.keys['ShiftRight']) ? 1 : 0;
 
-    // Holding BOOST also smoothly engages throttle so mobile players can boost with one thumb!
+    // Holding BOOST (cars) or WHEEL (bikes) also smoothly engages throttle for effortless one-thumb mobile play
     const effectiveThrottle = throttle || boostKey ? 1 : 0;
 
     const speedRatio = Math.min(1.0, Math.abs(v.speed) / v.maxSpeed);
     const speedKmh = Math.round(Math.abs(v.speed) * 3.6);
 
-    // 1. Progressive Speed-Sensitive Steering (Silky lane control at high speed + nimble low-speed turning)
+    // 1. Progressive Speed-Sensitive Steering (Velvety micro-corrections on straights + crisp cornering)
     const maxLock = isBoat
       ? 0.40
       : isBike
-      ? THREE.MathUtils.lerp(0.46, 0.20, Math.pow(speedRatio, 0.75))
-      : THREE.MathUtils.lerp(0.56, 0.17, Math.pow(speedRatio, 0.72));
+      ? THREE.MathUtils.lerp(0.42, 0.14, Math.pow(speedRatio, 0.68))
+      : THREE.MathUtils.lerp(0.54, 0.15, Math.pow(speedRatio, 0.65));
     const analogSteer = Math.abs(this.virtualJoyX) > 0.06 ? -this.virtualJoyX : 0;
     const steerInput = THREE.MathUtils.clamp((steerLeft - steerRight) + analogSteer, -1, 1);
     const targetSteerAngle = steerInput * maxLock;
-    // Progressive ramp-in (prevents twitchy zig-zag on button taps) + crisp auto-centering on release
+    // Smooth progressive ramp-in + rapid self-centering on release
     const isSteeringActive = Math.abs(steerInput) > 0.02;
     const steerLambda = isBoat
       ? (isSteeringActive ? 4.8 : 6.5)
       : isBike
-      ? (isSteeringActive ? 7.2 : 11.5)
-      : (isSteeringActive ? 6.2 : 10.5);
+      ? (isSteeringActive ? 6.0 : 12.0)
+      : (isSteeringActive ? 5.4 : 11.0);
     v.steerAngle = THREE.MathUtils.damp(v.steerAngle ?? 0, targetSteerAngle, steerLambda, delta);
 
     // Articulate front steering pivots or bike fork
     if (v.frontLeftSteerPivot) v.frontLeftSteerPivot.rotation.y = v.steerAngle;
     if (v.frontRightSteerPivot) v.frontRightSteerPivot.rotation.y = v.steerAngle;
-    if (v.forkPivot) v.forkPivot.rotation.y = v.steerAngle * 0.7;
+    if (v.forkPivot) v.forkPivot.rotation.y = v.steerAngle * 0.72;
 
-    // 2. Smooth Acceleration, M-Sport Turbo Boost (Shift / Boost button), Braking & Coasting
+    // 2. Progressive Torque Acceleration, M-Sport / Superbike Boost, Clean Stop-Before-Reverse & Coasting
     const boostActive = boostKey;
-    const effectiveMaxSpeed = boostActive ? v.maxSpeed * 1.18 : v.maxSpeed;
-    const effectiveAccel = boostActive ? v.accel * 1.38 : v.accel;
+    const effectiveMaxSpeed = boostActive ? v.maxSpeed * (isBike ? 1.15 : 1.18) : v.maxSpeed;
+    // Modulate low-speed launch torque so city cruising & bike control are silky smooth (never jerky), while full pulls roar!
+    const launchSmoothness = isBoat ? 1.0 : THREE.MathUtils.lerp(0.52, 1.0, Math.min(1.0, Math.abs(v.speed) / 18.0));
+    const effectiveAccel = v.accel * launchSmoothness * (boostActive ? (isBike ? 1.28 : 1.35) : 1.0);
 
     const prevSpeed = v.speed;
     if (effectiveThrottle && !brake) {
-      // Smooth launch curve + gentle high-speed aero resistance
+      this.brakeStopHoldTimer = 0;
       const resistance = 1.0 - Math.pow(speedRatio, 1.8) * (isBoat ? 0.28 : 0.34);
       v.speed = Math.min(effectiveMaxSpeed, v.speed + effectiveAccel * resistance * delta);
     } else if (brake) {
-      if (v.speed > 0.8) {
-        // Strong progressive braking to a clean stop
-        v.speed = Math.max(0, v.speed - v.accel * (isBoat ? 1.7 : (isBike ? 2.5 : 2.4)) * delta);
+      if (v.speed > 0.35) {
+        // Strong progressive braking to a clean stop without accidentally throwing the vehicle into reverse
+        const brakeDecel = v.accel * (isBoat ? 1.55 : (isBike ? 1.65 : 1.75));
+        v.speed = Math.max(0, v.speed - brakeDecel * delta);
+        this.brakeStopHoldTimer = 0.22;
+      } else if (this.brakeStopHoldTimer > 0) {
+        // Brief pause at 0 km/h before engaging reverse gear
+        v.speed = 0;
+        this.brakeStopHoldTimer = Math.max(0, this.brakeStopHoldTimer - delta);
       } else {
-        // Smooth reverse gear
-        v.speed = Math.max(isBoat ? -10 : (isBike ? -8 : -20), v.speed - v.accel * (isBoat ? 0.68 : 0.78) * delta);
+        // Smooth, controllable reverse gear
+        const maxReverse = isBoat ? -10 : (isBike ? -7 : -18);
+        const reverseAccel = isBoat ? 6.5 : (isBike ? 8.0 : 14.0);
+        v.speed = Math.max(maxReverse, v.speed - reverseAccel * delta);
       }
     } else {
+      this.brakeStopHoldTimer = 0;
       // Natural smooth coasting when off the pedals
       v.speed = THREE.MathUtils.damp(v.speed, 0, isBoat ? 0.85 : 1.15, delta);
       if (Math.abs(v.speed) < 0.08) v.speed = 0;
@@ -1385,15 +1405,15 @@ export class PlayerController {
 
     // Handbrake / Controlled Power-Slide Drift
     if (handbrake && Math.abs(v.speed) > 4) {
-      // Preserve momentum while steering into a drift; brake gently if going straight
-      const driftDrag = isSteeringActive ? 1.45 : (isBoat ? 3.2 : 3.8);
+      // Preserve cornering speed while steering into a drift; brake gently if going straight
+      const driftDrag = isSteeringActive ? 1.35 : (isBoat ? 3.2 : 3.6);
       v.speed = THREE.MathUtils.damp(v.speed, 0, driftDrag, delta);
     }
 
     // 3. Controllable Drift Slip & Tire Smoke (Only activates on intentional DRIFT or extreme high-speed full-lock)
     if (!isBoat) {
       const intentionalDrift = Boolean(handbrake && Math.abs(v.speed) > 5.5);
-      const highSpeedSlide = Math.abs(v.steerAngle) > maxLock * 0.88 && speedKmh > 125;
+      const highSpeedSlide = Math.abs(v.steerAngle) > maxLock * 0.90 && speedKmh > 135;
       const isDriftingNow = intentionalDrift || highSpeedSlide;
       v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, isDriftingNow ? 1.0 : 0.0, isDriftingNow ? 6.5 : 5.5, delta);
 
@@ -1425,14 +1445,16 @@ export class PlayerController {
       this.stats.isDrifting = false;
     }
 
-    // Smooth yaw heading steering (smooth velocity ramp from 0 -> 5 m/s eliminates abrupt snap-turns at low speed)
+    // Smooth non-linear yaw heading steering (silky micro-taps + crisp full-lock cornering)
     if (Math.abs(v.speed) > 0.12) {
-      const lowSpeedRamp = Math.min(1.0, Math.abs(v.speed) / 4.5);
+      const lowSpeedRamp = Math.min(1.0, Math.abs(v.speed) / 2.8);
       const turnMultiplier = v.speed >= 0 ? 1 : -1;
+      const steerNorm = THREE.MathUtils.clamp((v.steerAngle ?? 0) / Math.max(0.01, maxLock), -1, 1);
+      const curvedSteer = Math.sign(steerNorm) * Math.pow(Math.abs(steerNorm), 1.2) * maxLock;
       const turnEffect = isBoat
         ? (speedRatio * 0.65 + 0.42)
-        : (1.0 + (v.driftSlip ?? 0) * 0.38) * (0.62 + speedRatio * 0.42);
-      v.heading += v.steerAngle * v.turnSpeed * turnEffect * lowSpeedRamp * turnMultiplier * delta;
+        : (1.0 + (v.driftSlip ?? 0) * 0.36) * (0.68 + speedRatio * 0.36);
+      v.heading += curvedSteer * v.turnSpeed * turnEffect * lowSpeedRamp * turnMultiplier * delta;
     }
 
     // 4. Transmission & Engine RPM Simulation
@@ -1563,20 +1585,25 @@ export class PlayerController {
         this.particleSystem.emitBoatWake(wakeX, waveH, wakeZ, Math.round(2 + speedRatio * 4));
       }
     } else if (isBike) {
-      // Kawasaki Ninja Superbike Cornering Lean (leans INWARD into turns, up to 36 degrees)
-      const targetLean = (v.steerAngle / maxLock) * Math.min(1.0, Math.abs(v.speed) / 10.0) * 0.62;
-      v.leanAngle = THREE.MathUtils.damp(v.leanAngle ?? 0, targetLean, 12.0, delta);
+      // Kawasaki Ninja Superbike Inward Cornering Lean (correctly leans INTO the turn, up to ~32 degrees)
+      const targetLean = -(v.steerAngle / Math.max(0.01, maxLock)) * Math.min(1.0, Math.abs(v.speed) / 10.0) * 0.56;
+      v.leanAngle = THREE.MathUtils.damp(v.leanAngle ?? 0, targetLean, 10.0, delta);
       v.bodyGroup.rotation.z = v.leanAngle;
 
-      // Wheelie Mechanics (lifts front wheel on launch or sprint key)
-      const wheelieTarget = (this.isSprinting && throttle && v.speed < 25) ? 0.42 : (throttle && v.speed < 10 ? 0.22 : 0);
-      v.wheelieAngle = THREE.MathUtils.damp(v.wheelieAngle ?? 0, wheelieTarget, 7.0, delta);
+      // Wheelie Mechanics (lifts front wheel smoothly on WHEEL/Shift boost or hard low-speed launch)
+      const wheelieTarget =
+        boostActive && v.speed > 1.5 && v.speed < 42
+          ? 0.38
+          : effectiveThrottle && v.speed > 1.0 && v.speed < 10
+          ? 0.16
+          : 0;
+      v.wheelieAngle = THREE.MathUtils.damp(v.wheelieAngle ?? 0, wheelieTarget, 6.5, delta);
       v.bodyGroup.rotation.x = -v.wheelieAngle;
     } else {
-      // Car Suspension (Pitch & Centrifugal Outward Roll)
-      const pitchTarget = THREE.MathUtils.clamp(-accelCurrent * 0.004, -0.13, 0.09);
+      // Car Suspension (Realistic Dive/Squat Pitch & Outward Centrifugal Body Roll)
+      const pitchTarget = THREE.MathUtils.clamp(-accelCurrent * 0.0035, -0.10, 0.08);
       v.suspensionPitch = THREE.MathUtils.damp(v.suspensionPitch ?? 0, pitchTarget, 10.0, delta);
-      const rollTarget = -Math.sin(v.steerAngle) * (Math.abs(v.speed) / v.maxSpeed) * 0.16;
+      const rollTarget = Math.sin(v.steerAngle) * (Math.abs(v.speed) / v.maxSpeed) * 0.12;
       v.suspensionRoll = THREE.MathUtils.damp(v.suspensionRoll ?? 0, rollTarget, 9.0, delta);
 
       if (v.bodyGroup) {
@@ -1996,7 +2023,8 @@ export class PlayerController {
       : this.playerPosition;
 
     if (this.manualLookTimer > 0) {
-      this.manualLookTimer = Math.max(0, this.manualLookTimer - delta);
+      const decayRate = this.inVehicle && this.activeVehicle && Math.abs(this.activeVehicle.speed) > 2.5 ? 2.4 : 1.0;
+      this.manualLookTimer = Math.max(0, this.manualLookTimer - delta * decayRate);
     }
 
     // Smooth auto-follow camera behind vehicle heading when driving/flying (pauses during manual free-look)
@@ -2006,19 +2034,20 @@ export class PlayerController {
       const speedNorm = Math.min(1.0, Math.abs(this.activeVehicle.speed) / Math.max(1, this.activeVehicle.maxSpeed));
       const alignRate =
         Math.abs(this.activeVehicle.speed) > 1.0 || this.activeVehicle.type === 'helicopter'
-          ? 5.6 + speedNorm * 2.6
-          : 2.8;
+          ? 6.2 + speedNorm * 2.8
+          : 3.0;
       this.camYaw += yawDiff * Math.min(1.0, delta * alignRate);
       const desiredPitch = this.cameraMode === 1 ? 0.14 : 0.20;
-      this.camPitch = THREE.MathUtils.damp(this.camPitch, desiredPitch, 3.6, delta);
+      this.camPitch = THREE.MathUtils.damp(this.camPitch, desiredPitch, 3.8, delta);
     }
 
     const isBoat = this.inVehicle && this.activeVehicle?.type === 'boat';
     const isHelo = this.inVehicle && this.activeVehicle?.type === 'helicopter';
+    const isBikeCam = this.inVehicle && this.activeVehicle?.type === 'bike';
     const modeDistMult = this.cameraMode === 1 ? 0.72 : (this.cameraMode === 2 ? 1.32 : 1.0);
     const modeHeightMult = this.cameraMode === 1 ? 0.78 : (this.cameraMode === 2 ? 1.24 : 1.0);
-    const baseDist = isHelo ? 15.5 : (isBoat ? 17.0 : (this.inVehicle ? 7.1 : 4.8));
-    const baseHeight = isHelo ? 4.8 : (isBoat ? 6.0 : (this.inVehicle ? 2.45 : 2.0));
+    const baseDist = isHelo ? 15.5 : (isBoat ? 17.0 : (isBikeCam ? 5.6 : (this.inVehicle ? 7.1 : 4.8)));
+    const baseHeight = isHelo ? 4.8 : (isBoat ? 6.0 : (isBikeCam ? 2.05 : (this.inVehicle ? 2.45 : 2.0)));
     const followDist = baseDist * modeDistMult * this.camZoomScale;
     const followHeight = baseHeight * modeHeightMult;
 

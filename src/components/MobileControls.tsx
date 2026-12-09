@@ -41,6 +41,11 @@ interface HoldButtonProps {
   children: React.ReactNode;
 }
 
+/**
+ * Multi-touch safe Hold button.
+ * Keeps callback in a ref so frequent HUD stats re-renders NEVER cancel an actively held button,
+ * and attaches window pointerup/pointercancel fallbacks so fingers never get stuck.
+ */
 const HoldTouchButton: React.FC<HoldButtonProps> = ({
   onHoldChange,
   className = '',
@@ -49,22 +54,48 @@ const HoldTouchButton: React.FC<HoldButtonProps> = ({
   children,
 }) => {
   const [pressed, setPressed] = useState(false);
-  const activePointerId = useRef<number | null>(null);
+  const activePointersRef = useRef<Set<number>>(new Set());
+  const onHoldChangeRef = useRef(onHoldChange);
+  onHoldChangeRef.current = onHoldChange;
 
   useEffect(() => {
-    return () => {
-      if (activePointerId.current !== null) {
-        onHoldChange(false);
+    const handleWindowRelease = (e: PointerEvent) => {
+      if (!activePointersRef.current.has(e.pointerId)) return;
+      activePointersRef.current.delete(e.pointerId);
+      if (activePointersRef.current.size === 0) {
+        setPressed(false);
+        onHoldChangeRef.current(false);
       }
     };
-  }, [onHoldChange]);
 
-  const release = (e?: React.PointerEvent<HTMLButtonElement>) => {
-    if (e && activePointerId.current !== null && e.pointerId !== activePointerId.current) return;
-    if (activePointerId.current !== null) {
-      activePointerId.current = null;
+    const handleBlur = () => {
+      if (activePointersRef.current.size === 0) return;
+      activePointersRef.current.clear();
       setPressed(false);
-      onHoldChange(false);
+      onHoldChangeRef.current(false);
+    };
+
+    window.addEventListener('pointerup', handleWindowRelease);
+    window.addEventListener('pointercancel', handleWindowRelease);
+    window.addEventListener('blur', handleBlur);
+
+    return () => {
+      window.removeEventListener('pointerup', handleWindowRelease);
+      window.removeEventListener('pointercancel', handleWindowRelease);
+      window.removeEventListener('blur', handleBlur);
+      if (activePointersRef.current.size > 0) {
+        activePointersRef.current.clear();
+        onHoldChangeRef.current(false);
+      }
+    };
+  }, []);
+
+  const releasePointer = (pointerId: number) => {
+    if (!activePointersRef.current.has(pointerId)) return;
+    activePointersRef.current.delete(pointerId);
+    if (activePointersRef.current.size === 0) {
+      setPressed(false);
+      onHoldChangeRef.current(false);
     }
   };
 
@@ -77,25 +108,193 @@ const HoldTouchButton: React.FC<HoldButtonProps> = ({
       onPointerDown={(e) => {
         e.stopPropagation();
         e.preventDefault();
-        if (activePointerId.current !== null) return;
-        activePointerId.current = e.pointerId;
+        const wasEmpty = activePointersRef.current.size === 0;
+        activePointersRef.current.add(e.pointerId);
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
-          // Ignore capture failures on synthetic events
+          // Window pointerup fallback handles uncaptured pointers cleanly
         }
-        setPressed(true);
-        onHoldChange(true);
+        if (wasEmpty) {
+          setPressed(true);
+          onHoldChangeRef.current(true);
+        }
       }}
-      onPointerUp={release}
-      onPointerCancel={release}
-      onLostPointerCapture={() => release()}
-      className={`touch-none select-none transition-transform duration-75 flex flex-col items-center justify-center ${
+      onPointerUp={(e) => {
+        e.stopPropagation();
+        releasePointer(e.pointerId);
+      }}
+      onPointerCancel={(e) => {
+        e.stopPropagation();
+        releasePointer(e.pointerId);
+      }}
+      onLostPointerCapture={(e) => {
+        releasePointer(e.pointerId);
+      }}
+      className={`touch-none select-none [-webkit-touch-callout:none] [-webkit-user-select:none] transition-transform duration-75 flex flex-col items-center justify-center ${
         pressed ? `scale-95 ${activeClassName}` : ''
       } ${className}`}
     >
       {children}
     </button>
+  );
+};
+
+interface SteeringPadProps {
+  isPortrait: boolean;
+  onSteerKeys: (left: boolean, right: boolean) => void;
+}
+
+/**
+ * Dual Left / Right steering buttons with seamless thumb-slide support:
+ * Tap LEFT or RIGHT for instant steering, OR slide your thumb straight across from LEFT to RIGHT
+ * without lifting your finger for effortless chicane and corner control.
+ */
+const SteeringPad: React.FC<SteeringPadProps> = ({ isPortrait, onSteerKeys }) => {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const pointerDirRef = useRef<Map<number, 'left' | 'right' | 'center'>>(new Map());
+  const onSteerKeysRef = useRef(onSteerKeys);
+  onSteerKeysRef.current = onSteerKeys;
+
+  const [activeState, setActiveState] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
+  const lastEmittedRef = useRef<{ left: boolean; right: boolean }>({ left: false, right: false });
+
+  const syncDirectionState = () => {
+    let left = false;
+    let right = false;
+    pointerDirRef.current.forEach((dir) => {
+      if (dir === 'left') left = true;
+      if (dir === 'right') right = true;
+    });
+
+    if (left !== lastEmittedRef.current.left || right !== lastEmittedRef.current.right) {
+      lastEmittedRef.current = { left, right };
+      setActiveState({ left, right });
+      onSteerKeysRef.current(left, right);
+    }
+  };
+
+  const classifyClientX = (clientX: number): 'left' | 'right' | 'center' => {
+    const el = containerRef.current;
+    if (!el) return 'center';
+    const rect = el.getBoundingClientRect();
+    const rel = (clientX - rect.left) / Math.max(1, rect.width);
+    if (rel < 0.46) return 'left';
+    if (rel > 0.54) return 'right';
+    return 'center';
+  };
+
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!pointerDirRef.current.has(e.pointerId)) return;
+      const dir = classifyClientX(e.clientX);
+      pointerDirRef.current.set(e.pointerId, dir);
+      syncDirectionState();
+    };
+
+    const handlePointerUp = (e: PointerEvent) => {
+      if (!pointerDirRef.current.has(e.pointerId)) return;
+      pointerDirRef.current.delete(e.pointerId);
+      syncDirectionState();
+    };
+
+    const handleBlur = () => {
+      if (pointerDirRef.current.size === 0) return;
+      pointerDirRef.current.clear();
+      syncDirectionState();
+    };
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('pointerup', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerUp);
+    window.addEventListener('blur', handleBlur);
+
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      window.removeEventListener('pointercancel', handlePointerUp);
+      window.removeEventListener('blur', handleBlur);
+      if (pointerDirRef.current.size > 0 || lastEmittedRef.current.left || lastEmittedRef.current.right) {
+        pointerDirRef.current.clear();
+        lastEmittedRef.current = { left: false, right: false };
+        onSteerKeysRef.current(false, false);
+      }
+    };
+  }, []);
+
+  const handlePadPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const dir = classifyClientX(e.clientX);
+    pointerDirRef.current.set(e.pointerId, dir);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Window listeners handle release cleanly
+    }
+    syncDirectionState();
+  };
+
+  const handlePadPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointerDirRef.current.has(e.pointerId)) return;
+    e.stopPropagation();
+    const dir = classifyClientX(e.clientX);
+    pointerDirRef.current.set(e.pointerId, dir);
+    syncDirectionState();
+  };
+
+  const handlePadPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointerDirRef.current.has(e.pointerId)) return;
+    e.stopPropagation();
+    pointerDirRef.current.delete(e.pointerId);
+    syncDirectionState();
+  };
+
+  const btnSize = isPortrait ? 'w-[70px] h-[66px]' : 'w-[84px] h-[76px]';
+
+  return (
+    <div
+      ref={containerRef}
+      data-touch-control="true"
+      onContextMenu={(e) => e.preventDefault()}
+      onPointerDown={handlePadPointerDown}
+      onPointerMove={handlePadPointerMove}
+      onPointerUp={handlePadPointerUp}
+      onPointerCancel={handlePadPointerUp}
+      onLostPointerCapture={handlePadPointerUp}
+      className={`touch-none select-none [-webkit-touch-callout:none] [-webkit-user-select:none] flex items-center ${
+        isPortrait ? 'gap-2.5' : 'gap-3.5'
+      }`}
+    >
+      <div
+        role="button"
+        aria-label="Steer Left"
+        className={`${btnSize} pointer-events-none rounded-2xl backdrop-blur-md border-2 text-white shadow-2xl transition-transform duration-75 flex flex-col items-center justify-center ${
+          activeState.left
+            ? 'scale-95 bg-sky-500/85 border-sky-200 shadow-[0_0_22px_rgba(56,189,248,0.6)]'
+            : 'bg-slate-950/65 border-slate-400/50'
+        }`}
+      >
+        <ChevronLeft className={isPortrait ? 'w-7 h-7 stroke-[2.5]' : 'w-8 h-8 stroke-[2.5]'} />
+        <span className="text-[10px] font-black tracking-widest uppercase -mt-0.5">LEFT</span>
+      </div>
+
+      <div
+        role="button"
+        aria-label="Steer Right"
+        className={`${btnSize} pointer-events-none rounded-2xl backdrop-blur-md border-2 text-white shadow-2xl transition-transform duration-75 flex flex-col items-center justify-center ${
+          activeState.right
+            ? 'scale-95 bg-sky-500/85 border-sky-200 shadow-[0_0_22px_rgba(56,189,248,0.6)]'
+            : 'bg-slate-950/65 border-slate-400/50'
+        }`}
+      >
+        <ChevronRight className={isPortrait ? 'w-7 h-7 stroke-[2.5]' : 'w-8 h-8 stroke-[2.5]'} />
+        <span className="text-[10px] font-black tracking-widest uppercase -mt-0.5">RIGHT</span>
+      </div>
+    </div>
   );
 };
 
@@ -108,6 +307,9 @@ interface VirtualJoystickProps {
 const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ label, compact, onChange }) => {
   const baseRef = useRef<HTMLDivElement>(null);
   const pointerIdRef = useRef<number | null>(null);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
   const [knob, setKnob] = useState<{ x: number; y: number; active: boolean }>({
     x: 0,
     y: 0,
@@ -115,12 +317,6 @@ const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ label, compact, onCha
   });
 
   const maxRadius = compact ? 36 : 42;
-
-  useEffect(() => {
-    return () => {
-      onChange(0, 0);
-    };
-  }, [onChange]);
 
   const updateFromClient = (clientX: number, clientY: number) => {
     const el = baseRef.current;
@@ -136,14 +332,43 @@ const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ label, compact, onCha
       dy = (dy / dist) * maxRadius;
     }
     setKnob({ x: dx, y: dy, active: true });
-    onChange(dx / maxRadius, -dy / maxRadius);
+    onChangeRef.current(dx / maxRadius, -dy / maxRadius);
   };
+
+  useEffect(() => {
+    const handleWindowRelease = (e: PointerEvent) => {
+      if (pointerIdRef.current === null || e.pointerId !== pointerIdRef.current) return;
+      pointerIdRef.current = null;
+      setKnob({ x: 0, y: 0, active: false });
+      onChangeRef.current(0, 0);
+    };
+
+    const handleBlur = () => {
+      if (pointerIdRef.current === null) return;
+      pointerIdRef.current = null;
+      setKnob({ x: 0, y: 0, active: false });
+      onChangeRef.current(0, 0);
+    };
+
+    window.addEventListener('pointerup', handleWindowRelease);
+    window.addEventListener('pointercancel', handleWindowRelease);
+    window.addEventListener('blur', handleBlur);
+
+    return () => {
+      window.removeEventListener('pointerup', handleWindowRelease);
+      window.removeEventListener('pointercancel', handleWindowRelease);
+      window.removeEventListener('blur', handleBlur);
+      pointerIdRef.current = null;
+      onChangeRef.current(0, 0);
+    };
+  }, []);
 
   const release = (e?: React.PointerEvent<HTMLDivElement>) => {
     if (e && pointerIdRef.current !== null && e.pointerId !== pointerIdRef.current) return;
+    if (pointerIdRef.current === null) return;
     pointerIdRef.current = null;
     setKnob({ x: 0, y: 0, active: false });
-    onChange(0, 0);
+    onChangeRef.current(0, 0);
   };
 
   return (
@@ -160,7 +385,7 @@ const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ label, compact, onCha
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
           } catch {
-            // Ignore capture errors
+            // Window listener fallback handles release
           }
           updateFromClient(e.clientX, e.clientY);
         }}
@@ -175,7 +400,7 @@ const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ label, compact, onCha
         onLostPointerCapture={() => release()}
         className={`relative ${
           compact ? 'w-[112px] h-[112px]' : 'w-[124px] h-[124px]'
-        } rounded-full touch-none select-none flex items-center justify-center backdrop-blur-md transition-colors ${
+        } rounded-full touch-none select-none [-webkit-touch-callout:none] flex items-center justify-center backdrop-blur-md transition-colors ${
           knob.active
             ? 'bg-slate-900/65 border-2 border-emerald-400/75 shadow-[0_0_24px_rgba(16,185,129,0.28)]'
             : 'bg-slate-950/55 border-2 border-slate-400/45'
@@ -220,23 +445,38 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onHorn,
 }) => {
   const [sprintLocked, setSprintLocked] = useState(false);
+  const lastVehicleToggleAt = useRef<number>(0);
 
-  // Release any latched vehicle/sprint inputs cleanly when switching between foot/car/helo
+  const onJoystickChangeRef = useRef(onJoystickChange);
+  onJoystickChangeRef.current = onJoystickChange;
+  const onKeyChangeRef = useRef(onKeyChange);
+  onKeyChangeRef.current = onKeyChange;
+  const onSprintToggleRef = useRef(onSprintToggle);
+  onSprintToggleRef.current = onSprintToggle;
+
+  // Release any latched vehicle/sprint inputs cleanly ONLY when actually switching between foot/car/helo
   useEffect(() => {
-    onJoystickChange(0, 0);
-    onKeyChange('KeyW', false);
-    onKeyChange('KeyS', false);
-    onKeyChange('KeyA', false);
-    onKeyChange('KeyD', false);
-    onKeyChange('KeyQ', false);
-    onKeyChange('KeyE', false);
-    onKeyChange('Space', false);
-    onKeyChange('ShiftLeft', false);
-    if (stats.inVehicle && sprintLocked) {
+    onJoystickChangeRef.current(0, 0);
+    onKeyChangeRef.current('KeyW', false);
+    onKeyChangeRef.current('KeyS', false);
+    onKeyChangeRef.current('KeyA', false);
+    onKeyChangeRef.current('KeyD', false);
+    onKeyChangeRef.current('KeyQ', false);
+    onKeyChangeRef.current('KeyE', false);
+    onKeyChangeRef.current('Space', false);
+    onKeyChangeRef.current('ShiftLeft', false);
+    if (stats.inVehicle) {
       setSprintLocked(false);
-      onSprintToggle(false);
+      onSprintToggleRef.current(false);
     }
   }, [stats.inVehicle, stats.vehicleType]);
+
+  const handleSafeEnterExit = () => {
+    const now = performance.now();
+    if (now - lastVehicleToggleAt.current < 320) return;
+    lastVehicleToggleAt.current = now;
+    onEnterExitVehicle();
+  };
 
   const isHelo = stats.inVehicle && stats.vehicleType === 'helicopter';
   const isDriving = stats.inVehicle && !isHelo;
@@ -262,32 +502,14 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
         style={{ left: sideInsetLeft, bottom: bottomOffset }}
       >
         {isDriving ? (
-          /* Large Frosted Left / Right Steering Pads (Matches Reference Screenshot) */
-          <div className={`flex items-center ${isPortrait ? 'gap-2.5' : 'gap-3.5'}`}>
-            <HoldTouchButton
-              ariaLabel="Steer Left"
-              onHoldChange={(active) => onKeyChange('KeyA', active)}
-              className={`${
-                isPortrait ? 'w-[68px] h-[64px]' : 'w-[82px] h-[74px]'
-              } rounded-2xl bg-slate-950/65 backdrop-blur-md border-2 border-slate-400/50 text-white shadow-2xl`}
-              activeClassName="!bg-sky-500/80 !border-sky-200 shadow-[0_0_20px_rgba(56,189,248,0.55)]"
-            >
-              <ChevronLeft className={isPortrait ? 'w-7 h-7 stroke-[2.5]' : 'w-8 h-8 stroke-[2.5]'} />
-              <span className="text-[10px] font-black tracking-widest uppercase -mt-0.5">LEFT</span>
-            </HoldTouchButton>
-
-            <HoldTouchButton
-              ariaLabel="Steer Right"
-              onHoldChange={(active) => onKeyChange('KeyD', active)}
-              className={`${
-                isPortrait ? 'w-[68px] h-[64px]' : 'w-[82px] h-[74px]'
-              } rounded-2xl bg-slate-950/65 backdrop-blur-md border-2 border-slate-400/50 text-white shadow-2xl`}
-              activeClassName="!bg-sky-500/80 !border-sky-200 shadow-[0_0_20px_rgba(56,189,248,0.55)]"
-            >
-              <ChevronRight className={isPortrait ? 'w-7 h-7 stroke-[2.5]' : 'w-8 h-8 stroke-[2.5]'} />
-              <span className="text-[10px] font-black tracking-widest uppercase -mt-0.5">RIGHT</span>
-            </HoldTouchButton>
-          </div>
+          /* Large Frosted Left / Right Steering Pads with Smooth Thumb-Slide Support */
+          <SteeringPad
+            isPortrait={isPortrait}
+            onSteerKeys={(left, right) => {
+              onKeyChange('KeyA', left);
+              onKeyChange('KeyD', right);
+            }}
+          />
         ) : (
           /* 360° Analog Virtual Joystick for On-Foot Movement & Helicopter Cyclic */
           <VirtualJoystick
@@ -312,14 +534,15 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 type="button"
                 data-touch-control="true"
                 aria-label="Horn"
+                onContextMenu={(e) => e.preventDefault()}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
                   onHorn();
                 }}
-                className={`touch-none ${
+                className={`touch-none select-none ${
                   isPortrait ? 'w-12 h-10' : 'w-14 h-11'
-                } rounded-2xl bg-slate-950/75 active:scale-95 backdrop-blur-md border border-slate-400/40 text-amber-400 flex items-center justify-center shadow-lg`}
+                } rounded-2xl bg-slate-950/75 active:scale-95 active:bg-amber-500/30 backdrop-blur-md border border-slate-400/40 text-amber-400 flex items-center justify-center shadow-lg transition-transform duration-75`}
               >
                 <Volume2 className="w-5 h-5" />
               </button>
@@ -327,21 +550,22 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               <button
                 type="button"
                 data-touch-control="true"
+                onContextMenu={(e) => e.preventDefault()}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
-                  onEnterExitVehicle();
+                  handleSafeEnterExit();
                 }}
-                className={`touch-none ${
+                className={`touch-none select-none ${
                   isPortrait ? 'w-[76px] h-10' : 'w-[90px] h-11'
-                } rounded-2xl bg-gradient-to-b from-amber-400 to-orange-500 active:scale-95 border border-amber-200/75 text-white font-black text-xs tracking-wider uppercase flex items-center justify-center gap-1.5 shadow-xl`}
+                } rounded-2xl bg-gradient-to-b from-amber-400 to-orange-500 active:scale-95 border border-amber-200/75 text-white font-black text-xs tracking-wider uppercase flex items-center justify-center gap-1.5 shadow-xl transition-transform duration-75`}
               >
                 <LogOut className="w-4 h-4" />
                 <span>EXIT</span>
               </button>
             </div>
 
-            {/* Row 2: DRIFT + BOOST (Cars & Bikes) */}
+            {/* Row 2: DRIFT + BOOST / WHEEL (Cars & Bikes) */}
             {!isBoat && (
               <div className={`flex items-center ${isPortrait ? 'gap-2' : 'gap-2.5'}`}>
                 <HoldTouchButton
@@ -350,13 +574,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                   className={`${
                     isPortrait ? 'w-[68px] h-10' : 'w-[78px] h-11'
                   } rounded-2xl bg-slate-950/75 backdrop-blur-md border border-slate-400/40 text-white font-black shadow-lg`}
-                  activeClassName="!bg-orange-500 !border-white"
+                  activeClassName="!bg-orange-500 !border-white shadow-[0_0_18px_rgba(249,115,22,0.65)]"
                 >
                   <span className="text-[11px] font-black tracking-wider uppercase">DRIFT</span>
                 </HoldTouchButton>
 
                 <HoldTouchButton
-                  ariaLabel={isBike ? 'Wheelie' : 'M-Boost'}
+                  ariaLabel={isBike ? 'Wheelie Boost' : 'M-Boost'}
                   onHoldChange={(active) => onKeyChange('ShiftLeft', active)}
                   className={`${
                     isPortrait ? 'w-[76px] h-10' : 'w-[90px] h-11'
@@ -404,12 +628,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             <button
               type="button"
               data-touch-control="true"
+              onContextMenu={(e) => e.preventDefault()}
               onPointerDown={(e) => {
                 e.stopPropagation();
                 e.preventDefault();
-                onEnterExitVehicle();
+                handleSafeEnterExit();
               }}
-              className="touch-none h-10 px-4 rounded-2xl bg-gradient-to-b from-amber-400 to-orange-500 active:scale-95 border border-amber-200/75 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
+              className="touch-none select-none h-10 px-4 rounded-2xl bg-gradient-to-b from-amber-400 to-orange-500 active:scale-95 border border-amber-200/75 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
             >
               <LogOut className="w-4 h-4" />
               <span>EXIT</span>
@@ -468,12 +693,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 <button
                   type="button"
                   data-touch-control="true"
+                  onContextMenu={(e) => e.preventDefault()}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     e.preventDefault();
                     onDoorInteract();
                   }}
-                  className="touch-none h-11 px-4 rounded-2xl bg-emerald-600/95 active:scale-95 border-2 border-emerald-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
+                  className="touch-none select-none h-11 px-4 rounded-2xl bg-emerald-600/95 active:scale-95 border-2 border-emerald-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
                 >
                   <DoorOpen className="w-4 h-4" />
                   <span>DOOR</span>
@@ -484,12 +710,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 <button
                   type="button"
                   data-touch-control="true"
+                  onContextMenu={(e) => e.preventDefault()}
                   onPointerDown={(e) => {
                     e.stopPropagation();
                     e.preventDefault();
-                    onEnterExitVehicle();
+                    handleSafeEnterExit();
                   }}
-                  className="touch-none h-11 px-4 rounded-2xl bg-sky-600/95 active:scale-95 border-2 border-sky-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_18px_rgba(56,189,248,0.45)]"
+                  className="touch-none select-none h-11 px-4 rounded-2xl bg-sky-600/95 active:scale-95 border-2 border-sky-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_18px_rgba(56,189,248,0.45)]"
                 >
                   <Car className="w-4 h-4" />
                   <span>ENTER</span>
@@ -501,6 +728,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               <button
                 type="button"
                 data-touch-control="true"
+                onContextMenu={(e) => e.preventDefault()}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
@@ -508,7 +736,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                   setSprintLocked(next);
                   onSprintToggle(next);
                 }}
-                className={`touch-none ${
+                className={`touch-none select-none ${
                   isPortrait ? 'w-[54px] h-[54px]' : 'w-[62px] h-[62px]'
                 } rounded-full backdrop-blur-md border-2 font-black text-[10px] tracking-wider uppercase flex flex-col items-center justify-center shadow-xl active:scale-95 transition-colors ${
                   sprintLocked
@@ -523,12 +751,13 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
               <button
                 type="button"
                 data-touch-control="true"
+                onContextMenu={(e) => e.preventDefault()}
                 onPointerDown={(e) => {
                   e.stopPropagation();
                   e.preventDefault();
                   onJump();
                 }}
-                className={`touch-none ${
+                className={`touch-none select-none ${
                   isPortrait ? 'w-[68px] h-[68px]' : 'w-[76px] h-[76px]'
                 } rounded-full bg-gradient-to-b from-emerald-500 to-emerald-600 active:from-emerald-400 active:to-emerald-500 active:scale-95 border-2 border-emerald-200/80 text-white font-black text-[11px] tracking-wider uppercase flex flex-col items-center justify-center shadow-2xl`}
               >
