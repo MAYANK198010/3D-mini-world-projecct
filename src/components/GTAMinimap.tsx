@@ -243,22 +243,22 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
   const isMobile = controlMode === 'mobile';
   const radarSizeClass = isMobile
     ? isPortrait
-      ? 'w-[82px] h-[82px]'
-      : 'w-[96px] h-[96px]'
+      ? 'w-[78px] h-[78px]'
+      : 'w-[94px] h-[94px]'
     : 'w-[180px] h-[180px]';
-  const barWidthClass = isMobile ? (isPortrait ? 'w-[88px]' : 'w-[104px]') : 'w-[170px]';
+  const barWidthClass = isMobile ? (isPortrait ? 'w-[86px]' : 'w-[104px]') : 'w-[170px]';
 
   return (
     <div
       data-touch-control="true"
       className={
         isMobile
-          ? 'fixed top-2.5 left-3 z-30 flex flex-col items-start gap-1 select-none pointer-events-auto'
+          ? 'fixed top-2.5 left-3 z-30 flex flex-col items-start gap-1.5 select-none pointer-events-auto'
           : 'fixed bottom-4 left-4 z-30 flex flex-col items-start gap-1 select-none pointer-events-auto'
       }
       style={
         isMobile
-          ? { left: 'max(10px, env(safe-area-inset-left))', top: 'max(8px, env(safe-area-inset-top))' }
+          ? { left: 'max(12px, env(safe-area-inset-left))', top: 'max(10px, env(safe-area-inset-top))' }
           : undefined
       }
     >
@@ -272,7 +272,11 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
           ref={canvasRef}
           width={180}
           height={180}
-          className={`rounded-full shadow-2xl filter drop-shadow-[0_8px_16px_rgba(0,0,0,0.8)] border border-slate-700/60 transition-transform group-hover:scale-105 ${radarSizeClass}`}
+          className={`rounded-full transition-transform group-hover:scale-105 ${radarSizeClass} ${
+            isMobile
+              ? 'border-2 border-emerald-400/75 shadow-[0_0_16px_rgba(52,211,153,0.35)]'
+              : 'shadow-2xl filter drop-shadow-[0_8px_16px_rgba(0,0,0,0.8)] border border-slate-700/60'
+          }`}
         />
 
         {/* Hover hint */}
@@ -283,17 +287,16 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
         )}
       </div>
 
-      {/* GTA 5 Health & Armor Bars underneath radar */}
-      <div className={`${barWidthClass} px-0.5 flex flex-col gap-1 -mt-0.5`}>
-        {/* Health Bar (Green) & Armor Bar (Blue) */}
+      {/* Health & Armor Bars + Zone Label */}
+      <div className={`${barWidthClass} flex flex-col gap-1`}>
         <div className="flex gap-1 h-1.5 w-full">
-          <div className="flex-1 bg-black/80 rounded-full overflow-hidden border border-slate-700/80">
+          <div className="flex-1 bg-slate-950/85 rounded-full overflow-hidden border border-white/10">
             <div
-              className="h-full bg-emerald-500 transition-all duration-200"
+              className="h-full bg-emerald-400 transition-all duration-200"
               style={{ width: `${stats.health}%` }}
             />
           </div>
-          <div className="flex-1 bg-black/80 rounded-full overflow-hidden border border-slate-700/80">
+          <div className="flex-1 bg-slate-950/85 rounded-full overflow-hidden border border-white/10">
             <div
               className="h-full bg-cyan-400 transition-all duration-200"
               style={{ width: `${stats.armor}%` }}
@@ -301,9 +304,14 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
           </div>
         </div>
 
-        {/* Street & Zone Name Readout */}
-        <div className="flex items-center justify-between text-slate-200 text-[9px] sm:text-[10px] font-bold tracking-wider uppercase bg-slate-950/85 px-1.5 py-0.5 rounded border border-slate-800 shadow">
-          <span className={`truncate ${isMobile ? (isPortrait ? 'max-w-[78px]' : 'max-w-[92px]') : 'max-w-[110px]'}`}>
+        <div
+          className={`flex items-center justify-between text-white font-bold tracking-wider uppercase shadow ${
+            isMobile
+              ? 'text-[9px] bg-slate-950/75 backdrop-blur-md px-2 py-1 rounded-lg border border-white/15'
+              : 'text-[10px] bg-slate-950/85 px-1.5 py-0.5 rounded border border-slate-800'
+          }`}
+        >
+          <span className={`truncate ${isMobile ? (isPortrait ? 'max-w-[74px]' : 'max-w-[92px]') : 'max-w-[110px]'}`}>
             {stats.zoneName}
           </span>
           {!isMobile && (

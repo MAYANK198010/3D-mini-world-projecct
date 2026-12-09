@@ -68,9 +68,214 @@ export const GTAHud: React.FC<GTAHudProps> = ({
       }
     >
       {/* Top Header Row */}
-      <div className="flex items-start justify-between w-full gap-2">
-        {/* Top-Left: Full Objective Banner on PC, Spacer on Mobile (occupied by compact Minimap) */}
-        {!isMobile ? (
+      {isMobile ? (
+        <div className="w-full relative">
+          {/* Top-Center Frosted Clock + Speedometer Stack (Matches Reference Screenshot) */}
+          <div
+            className={
+              isPortrait
+                ? 'fixed top-[98px] left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none'
+                : 'fixed top-2.5 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1.5 pointer-events-none'
+            }
+            style={!isPortrait ? { top: 'max(10px, env(safe-area-inset-top))' } : undefined}
+          >
+            {/* Clock Capsule (Landscape sits top-center; Portrait also cleanly centered below top bar) */}
+            {!isPortrait && (
+              <button
+                type="button"
+                data-touch-control="true"
+                onClick={onCycleTimeOfDay}
+                className="pointer-events-auto bg-slate-950/75 hover:bg-slate-900/90 backdrop-blur-md border border-white/15 rounded-xl px-4 py-1.5 flex items-center gap-2 shadow-xl cursor-pointer transition-colors"
+                title="Tap to switch Dawn / Day / Sunset / Night"
+              >
+                <span className="text-emerald-400 font-mono font-bold text-xs tracking-wider">
+                  {stats.clockTime ?? '18:39'}
+                </span>
+                <span className="text-slate-500 font-bold">·</span>
+                <span className="text-amber-400 font-black text-xs tracking-widest uppercase">
+                  {stats.timeOfDayLabel ?? 'DAY'}
+                </span>
+              </button>
+            )}
+
+            {/* Frosted Speedometer + Vehicle / RPM Bar */}
+            {stats.inVehicle && (
+              <div className="bg-slate-950/75 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-1.5 flex items-center gap-3 shadow-2xl">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-white font-mono font-black text-2xl tabular-nums leading-none">
+                    {stats.vehicleType === 'boat'
+                      ? Math.round(stats.speedKmh * 0.539957).toString().padStart(2, '0')
+                      : stats.speedKmh.toString().padStart(3, '0')}
+                  </span>
+                  <span className="text-[10px] font-bold text-slate-300 uppercase">
+                    {stats.vehicleType === 'boat' ? 'KTS' : 'KM/H'}
+                  </span>
+                </div>
+
+                <div className="h-6 w-px bg-white/20" />
+
+                <div className="flex flex-col gap-1 min-w-[96px]">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-sky-400 leading-none whitespace-nowrap">
+                    {stats.vehicleType === 'helicopter'
+                      ? `SWIFT HELO · ${stats.altitudeMeters ?? 0}M`
+                      : stats.vehicleType === 'boat'
+                      ? `YACHT · ${stats.gear ?? 'FWD'}`
+                      : stats.vehicleType === 'bike'
+                      ? `NINJA S2R - G${stats.gear ?? '1'}`
+                      : `BMW M5 - G${stats.gear ?? '1'}`}
+                  </span>
+                  <div className="w-24 h-1.5 bg-slate-800/90 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-sky-400 to-emerald-400 rounded-full transition-all duration-75"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(
+                            8,
+                            stats.vehicleType === 'helicopter'
+                              ? ((stats.rotorRpm ?? 0) / 450) * 100
+                              : ((stats.rpm ?? 1000) /
+                                  (stats.vehicleType === 'boat' ? 3500 : stats.vehicleType === 'bike' ? 14000 : 7200)) *
+                                  100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 100KM Grand Circuit Marker & Live Alerts */}
+            {stats.onRaceTrack && (
+              <div className="bg-rose-600/90 border border-rose-300/60 text-white font-mono font-black text-[10px] px-2.5 py-0.5 rounded-lg tracking-wider uppercase flex items-center gap-1 shadow-lg whitespace-nowrap">
+                <Flag className="w-3 h-3" />
+                <span>
+                  100KM CIRCUIT · KM {(stats.trackKmMark ?? 0).toFixed(1)} / {(stats.trackTotalKm ?? 100).toFixed(0)}
+                </span>
+              </div>
+            )}
+
+            {stats.isDrifting && (
+              <div className="bg-amber-500 text-slate-950 font-black text-[10px] px-2.5 py-0.5 rounded-md uppercase tracking-widest shadow">
+                DRIFT
+              </div>
+            )}
+
+            {(stats.isBoatInAbyss || stats.nearWorldBoundary) && (
+              <div className="bg-amber-600/95 text-white font-bold text-[9px] px-2.5 py-0.5 rounded-md uppercase tracking-wider whitespace-nowrap">
+                100M SEA LIMIT
+              </div>
+            )}
+
+            {stats.isBoatGrounded && (
+              <div className="bg-rose-600 text-white font-black text-[9px] px-2.5 py-0.5 rounded-md uppercase tracking-wider whitespace-nowrap">
+                BEACHED · HOLD BRAKE TO REVERSE
+              </div>
+            )}
+          </div>
+
+          {/* Top-Right Single Clean Action Row (Icons + Cash + Red EXIT, matching Reference Screenshot) */}
+          <div
+            data-touch-control="true"
+            className="pointer-events-auto fixed top-2.5 right-3 z-30 flex flex-col items-end gap-1.5"
+            style={{
+              top: 'max(10px, env(safe-area-inset-top))',
+              right: 'max(12px, env(safe-area-inset-right))',
+            }}
+          >
+            <div className="flex items-center gap-1.5">
+              {/* Control Mode Icon Button */}
+              <button
+                type="button"
+                onClick={() => onChangeControlMode('pc')}
+                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center shadow-lg active:scale-95 transition-transform cursor-pointer"
+                title={`Detected: ${detectedPlatform.toUpperCase()} — Tap to switch to PC controls`}
+              >
+                <Smartphone className="w-4 h-4 text-emerald-400" />
+              </button>
+
+              {/* Mute Icon Button */}
+              <button
+                type="button"
+                onClick={onToggleMute}
+                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center shadow-lg active:scale-95 transition-transform cursor-pointer"
+                title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
+              >
+                {isMuted ? (
+                  <VolumeX className="w-4 h-4 text-rose-400" />
+                ) : (
+                  <Volume2 className="w-4 h-4 text-emerald-400" />
+                )}
+              </button>
+
+              {/* Camera Cycle Icon Button */}
+              <button
+                type="button"
+                onClick={onCycleCamera}
+                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
+                title="Cycle Camera View"
+              >
+                <Camera className="w-4 h-4" />
+              </button>
+
+              {/* GPS Map Icon Button */}
+              <button
+                type="button"
+                onClick={onOpenPauseMap}
+                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
+                title="Open World GPS Map"
+              >
+                <MapIcon className="w-4 h-4" />
+              </button>
+
+              {/* Inline Cash Readout on Landscape */}
+              {!isPortrait && (
+                <div className="flex items-baseline gap-0.5 px-2">
+                  <span className="text-emerald-400 font-bold text-sm">$</span>
+                  <span className="text-white font-mono font-black text-base tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.85)]">
+                    {stats.cash.toLocaleString()}
+                  </span>
+                </div>
+              )}
+
+              {/* Vibrant Coral/Red EXIT Button */}
+              <button
+                type="button"
+                onClick={onExitGame}
+                className="h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-500 active:scale-95 border border-rose-400/50 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-lg transition-all cursor-pointer"
+                title="Stop Game & Return to Title Screen"
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>EXIT</span>
+              </button>
+            </div>
+
+            {/* Compact Portrait Row 2: Clock + Cash cleanly right-aligned */}
+            {isPortrait && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onCycleTimeOfDay}
+                  className="bg-slate-950/75 backdrop-blur-md border border-white/15 rounded-lg px-2 py-0.5 flex items-center gap-1.5 text-[10px] font-mono font-bold shadow cursor-pointer"
+                >
+                  <span className="text-emerald-400">{stats.clockTime ?? '18:39'}</span>
+                  <span className="text-slate-500">·</span>
+                  <span className="text-amber-400">{stats.timeOfDayLabel ?? 'DAY'}</span>
+                </button>
+                <div className="flex items-baseline gap-0.5">
+                  <span className="text-emerald-400 font-bold text-xs">$</span>
+                  <span className="text-white font-mono font-black text-xs drop-shadow">
+                    {stats.cash.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="flex items-start justify-between w-full gap-2">
+          {/* Top-Left Full Objective Banner (PC) */}
           <div className="pointer-events-auto bg-black/80 border border-slate-700/80 text-white px-4 py-2.5 rounded-lg shadow-2xl max-w-sm">
             <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">
               {stats.onRaceTrack ? '100KM Grand Racing Circuit' : 'Current Objective'}
@@ -94,117 +299,27 @@ export const GTAHud: React.FC<GTAHudProps> = ({
               Press <kbd className="px-1 py-0.2 bg-slate-800 rounded text-slate-200">M</kbd> for GPS Map &amp; Fast Travel to 100KM Circuit
             </div>
           </div>
-        ) : (
-          <div className={isPortrait ? 'w-[92px] shrink-0' : 'w-[108px] shrink-0'} />
-        )}
 
-        {/* Mobile Speedometer, 100KM Circuit & Alerts (Below Top Bar in Portrait, Top-Center in Landscape) */}
-        {isMobile && (
-          <div
-            className={
-              isPortrait
-                ? 'fixed top-[104px] left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 pointer-events-none'
-                : 'flex flex-col items-center gap-1 max-w-[44vw]'
-            }
-          >
-            {stats.inVehicle && (
-              <div className="bg-black/80 backdrop-blur-md border border-slate-700/80 rounded-xl px-3 py-1.5 flex items-center gap-2.5 shadow-xl">
-                <div className="flex items-baseline gap-1">
-                  <span className="text-white font-mono font-black text-xl tabular-nums leading-none">
-                    {stats.vehicleType === 'boat'
-                      ? Math.round(stats.speedKmh * 0.539957).toString().padStart(2, '0')
-                      : stats.speedKmh.toString().padStart(3, '0')}
-                  </span>
-                  <span className="text-[9px] font-bold text-slate-400 uppercase">
-                    {stats.vehicleType === 'boat' ? 'KTS' : 'KM/H'}
-                  </span>
-                </div>
-                <div className="h-4 w-px bg-slate-700" />
-                <div className="flex flex-col">
-                  <span className="text-[9px] font-black uppercase tracking-wider text-sky-400 leading-tight whitespace-nowrap">
-                    {stats.vehicleType === 'helicopter'
-                      ? `ALT ${stats.altitudeMeters ?? 0}M`
-                      : stats.vehicleType === 'boat'
-                      ? 'YACHT'
-                      : stats.vehicleType === 'bike'
-                      ? `NINJA · G${stats.gear ?? '1'}`
-                      : `BMW M5 · G${stats.gear ?? '1'}`}
-                  </span>
-                  <div className="w-20 h-1 bg-slate-800 rounded-full overflow-hidden mt-0.5">
-                    <div
-                      className="h-full bg-emerald-400 transition-all duration-75"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.max(
-                            6,
-                            stats.vehicleType === 'helicopter'
-                              ? ((stats.rotorRpm ?? 0) / 450) * 100
-                              : ((stats.rpm ?? 1000) /
-                                  (stats.vehicleType === 'boat' ? 3500 : stats.vehicleType === 'bike' ? 14000 : 7200)) *
-                                  100
-                          )
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
+          {/* Top-Right Controls, Clock, Cash & Mode Switcher (PC) */}
+          <div data-touch-control="true" className="pointer-events-auto flex flex-col items-end gap-1.5">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onCycleTimeOfDay}
+                className="bg-black/75 hover:bg-slate-900 px-2.5 py-1 rounded border border-slate-700/90 text-amber-400 font-mono font-bold text-xs shadow tracking-wider cursor-pointer transition-colors"
+                title="Click or press [T] to switch Dawn / Day / Sunset / Night"
+              >
+                {stats.clockTime ?? '10:05'} · {stats.timeOfDayLabel ?? 'DAY'} [T]
+              </button>
 
-            {stats.onRaceTrack && (
-              <div className="bg-rose-600/90 border border-rose-300/60 text-white font-mono font-black text-[10px] px-2.5 py-0.5 rounded-md tracking-wider uppercase flex items-center gap-1 shadow-lg whitespace-nowrap">
-                <Flag className="w-3 h-3" />
-                <span>
-                  KM {(stats.trackKmMark ?? 0).toFixed(1)} / {(stats.trackTotalKm ?? 100).toFixed(0)}
+              <div className="flex items-baseline gap-0.5 text-right">
+                <span className="text-emerald-500 font-bold text-sm">$</span>
+                <span className="text-white font-mono font-black text-2xl tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)]">
+                  {stats.cash.toLocaleString()}
                 </span>
               </div>
-            )}
-
-            {stats.isDrifting && (
-              <div className="bg-amber-500 text-slate-950 font-black text-[9px] px-2 py-0.5 rounded uppercase tracking-wider">
-                DRIFT
-              </div>
-            )}
-
-            {(stats.isBoatInAbyss || stats.nearWorldBoundary) && (
-              <div className="bg-amber-600/95 text-white font-bold text-[9px] px-2 py-0.5 rounded uppercase tracking-wider whitespace-nowrap">
-                100M SEA LIMIT
-              </div>
-            )}
-
-            {stats.isBoatGrounded && (
-              <div className="bg-rose-600 text-white font-black text-[9px] px-2 py-0.5 rounded uppercase tracking-wider whitespace-nowrap">
-                BEACHED · HOLD BRAKE TO REVERSE
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Top-Right Controls, Clock, Cash & Mode Switcher */}
-        <div data-touch-control="true" className="pointer-events-auto flex flex-col items-end gap-1.5">
-          {/* Row 1: Time, Cash & Wanted Stars */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onCycleTimeOfDay}
-              className="bg-black/75 hover:bg-slate-900 px-2 py-1 rounded border border-slate-700/90 text-amber-400 font-mono font-bold text-[11px] shadow tracking-wider cursor-pointer transition-colors"
-              title={isMobile ? 'Tap to switch Dawn / Day / Sunset / Night' : 'Click or press [T] to switch Dawn / Day / Sunset / Night'}
-            >
-              {stats.clockTime ?? '10:05'} · {stats.timeOfDayLabel ?? 'DAY'}
-              {!isMobile ? ' [T]' : ''}
-            </button>
-
-            <div className="flex items-baseline gap-0.5 text-right">
-              <span className="text-emerald-500 font-bold text-xs">$</span>
-              <span className={`text-white font-mono font-black tracking-tight drop-shadow-[0_2px_4px_rgba(0,0,0,0.8)] ${isMobile ? 'text-sm' : 'text-2xl'}`}>
-                {stats.cash.toLocaleString()}
-              </span>
             </div>
-          </div>
 
-          {/* Wanted Stars (Compact on Mobile, Full on PC) */}
-          {!isMobile && (
             <div
               onClick={onToggleWantedLevel}
               className="flex items-center gap-1 cursor-pointer bg-black/60 px-2 py-1 rounded border border-slate-800 hover:border-slate-700 transition-colors"
@@ -222,77 +337,59 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                 );
               })}
             </div>
-          )}
 
-          {/* Utility Action Buttons + Live PC / Mobile Switcher */}
-          <div className="flex items-center gap-1">
-            {/* PC / Mobile Control Profile Toggle */}
-            <button
-              type="button"
-              onClick={() => onChangeControlMode(isMobile ? 'pc' : 'mobile')}
-              className="h-8 px-2 rounded bg-black/75 border border-slate-700 text-[10px] font-bold text-slate-200 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
-              title={`Detected: ${detectedPlatform.toUpperCase()} — Click to switch between PC and Mobile Touch controls`}
-            >
-              {isMobile ? (
-                <>
-                  <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
-                  {!isPortrait && <span>TOUCH</span>}
-                </>
-              ) : (
-                <>
-                  <Monitor className="w-3.5 h-3.5 text-sky-400" />
-                  <span>PC</span>
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onChangeControlMode('mobile')}
+                className="h-8 px-2.5 rounded bg-black/75 border border-slate-700 text-[10px] font-bold text-slate-200 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
+                title={`Detected: ${detectedPlatform.toUpperCase()} — Click to preview Mobile Touch controls`}
+              >
+                <Monitor className="w-3.5 h-3.5 text-sky-400" />
+                <span>PC</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={onToggleMute}
-              className="h-8 w-8 rounded bg-black/75 border border-slate-800 text-slate-300 hover:text-white transition-colors flex items-center justify-center cursor-pointer"
-              title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
-            >
-              {isMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-emerald-400" />}
-            </button>
+              <button
+                type="button"
+                onClick={onToggleMute}
+                className="h-8 w-8 rounded bg-black/75 border border-slate-800 text-slate-300 hover:text-white transition-colors flex items-center justify-center cursor-pointer"
+                title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
+              >
+                {isMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-emerald-400" />}
+              </button>
 
-            <button
-              type="button"
-              onClick={onCycleCamera}
-              className={`h-8 rounded bg-black/75 border border-slate-800 text-[11px] font-bold text-slate-300 hover:text-white transition-colors flex items-center justify-center gap-1 cursor-pointer ${
-                isMobile && isPortrait ? 'w-8' : 'px-2.5'
-              }`}
-              title="Cycle Camera View"
-            >
-              <Camera className="w-3.5 h-3.5 text-slate-300" />
-              {!(isMobile && isPortrait) && (
-                <span>{isMobile ? (stats.cameraModeName ?? 'CAM') : `CAM: ${stats.cameraModeName ?? 'CHASE'} [V]`}</span>
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={onCycleCamera}
+                className="h-8 px-2.5 rounded bg-black/75 border border-slate-800 text-[11px] font-bold text-slate-300 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
+                title="Cycle Camera View [V]"
+              >
+                <Camera className="w-3.5 h-3.5 text-slate-400" />
+                <span>CAM: {stats.cameraModeName ?? 'CHASE'} [V]</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={onOpenPauseMap}
-              className={`h-8 rounded bg-black/75 border border-slate-800 text-[11px] font-bold text-slate-300 hover:text-white transition-colors flex items-center justify-center gap-1 cursor-pointer ${
-                isMobile && isPortrait ? 'w-8' : 'px-2.5'
-              }`}
-              title="Open World GPS Map"
-            >
-              <MapIcon className="w-3.5 h-3.5 text-slate-300" />
-              {!(isMobile && isPortrait) && <span>{isMobile ? 'MAP' : 'WORLD MAP [M]'}</span>}
-            </button>
+              <button
+                type="button"
+                onClick={onOpenPauseMap}
+                className="h-8 px-2.5 rounded bg-black/75 border border-slate-800 text-[11px] font-bold text-slate-300 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
+              >
+                <MapIcon className="w-3.5 h-3.5 text-slate-400" />
+                <span>WORLD MAP [M]</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={onExitGame}
-              className="h-8 px-2 rounded bg-rose-600/90 hover:bg-rose-500 border border-rose-400/60 text-[10px] font-black text-white tracking-wider transition-colors flex items-center gap-1 shadow-lg cursor-pointer"
-              title="Stop Game & Return to Title Screen"
-            >
-              <Power className="w-3.5 h-3.5" />
-              <span>EXIT</span>
-            </button>
+              <button
+                type="button"
+                onClick={onExitGame}
+                className="h-8 px-2.5 rounded bg-rose-600/90 hover:bg-rose-500 border border-rose-400/60 text-[11px] font-black text-white tracking-wider transition-colors flex items-center gap-1 shadow-lg cursor-pointer"
+                title="Stop Game & Return to Title Screen"
+              >
+                <Power className="w-3.5 h-3.5" />
+                <span>EXIT</span>
+              </button>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* ================= PC-ONLY BOTTOM RIGHT COCKPIT & BOTTOM CENTER SHORTCUTS ================= */}
       {!isMobile && (

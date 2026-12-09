@@ -174,11 +174,11 @@ const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ label, compact, onCha
         onPointerCancel={release}
         onLostPointerCapture={() => release()}
         className={`relative ${
-          compact ? 'w-[110px] h-[110px]' : 'w-[124px] h-[124px]'
+          compact ? 'w-[112px] h-[112px]' : 'w-[124px] h-[124px]'
         } rounded-full touch-none select-none flex items-center justify-center backdrop-blur-md transition-colors ${
           knob.active
             ? 'bg-slate-900/65 border-2 border-emerald-400/75 shadow-[0_0_24px_rgba(16,185,129,0.28)]'
-            : 'bg-slate-950/50 border-2 border-white/25'
+            : 'bg-slate-950/55 border-2 border-slate-400/45'
         }`}
       >
         <span className="absolute top-1.5 text-[9px] font-bold text-white/35">▲</span>
@@ -256,44 +256,36 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
   return (
     <div className="fixed inset-0 z-30 pointer-events-none select-none">
-      {/* Subtle swipe-to-look hint centered at bottom edge */}
-      <div
-        className="fixed left-1/2 -translate-x-1/2 text-[9px] font-semibold text-white/50 tracking-wide pointer-events-none drop-shadow whitespace-nowrap"
-        style={{ bottom: 'max(5px, env(safe-area-inset-bottom))' }}
-      >
-        Drag screen to look
-      </div>
-
       {/* ================= LEFT THUMB ZONE ================= */}
       <div
-        className="fixed pointer-events-auto flex items-end gap-2"
+        className="fixed pointer-events-auto flex items-end"
         style={{ left: sideInsetLeft, bottom: bottomOffset }}
       >
         {isDriving ? (
-          /* Tactile Left / Right Steering Pads sized cleanly for both Portrait & Landscape */
-          <div className={`flex items-center ${isPortrait ? 'gap-2' : 'gap-3'}`}>
+          /* Large Frosted Left / Right Steering Pads (Matches Reference Screenshot) */
+          <div className={`flex items-center ${isPortrait ? 'gap-2.5' : 'gap-3.5'}`}>
             <HoldTouchButton
               ariaLabel="Steer Left"
               onHoldChange={(active) => onKeyChange('KeyA', active)}
               className={`${
-                isPortrait ? 'w-[62px] h-[60px]' : 'w-[72px] h-[68px]'
-              } rounded-2xl bg-slate-950/65 backdrop-blur-md border-2 border-white/30 text-white shadow-xl`}
-              activeClassName="!bg-sky-500/80 !border-sky-200 shadow-[0_0_20px_rgba(56,189,248,0.5)]"
+                isPortrait ? 'w-[68px] h-[64px]' : 'w-[82px] h-[74px]'
+              } rounded-2xl bg-slate-950/65 backdrop-blur-md border-2 border-slate-400/50 text-white shadow-2xl`}
+              activeClassName="!bg-sky-500/80 !border-sky-200 shadow-[0_0_20px_rgba(56,189,248,0.55)]"
             >
-              <ChevronLeft className={isPortrait ? 'w-7 h-7' : 'w-9 h-9'} />
-              <span className="text-[8px] font-black tracking-wider uppercase -mt-1">LEFT</span>
+              <ChevronLeft className={isPortrait ? 'w-7 h-7 stroke-[2.5]' : 'w-8 h-8 stroke-[2.5]'} />
+              <span className="text-[10px] font-black tracking-widest uppercase -mt-0.5">LEFT</span>
             </HoldTouchButton>
 
             <HoldTouchButton
               ariaLabel="Steer Right"
               onHoldChange={(active) => onKeyChange('KeyD', active)}
               className={`${
-                isPortrait ? 'w-[62px] h-[60px]' : 'w-[72px] h-[68px]'
-              } rounded-2xl bg-slate-950/65 backdrop-blur-md border-2 border-white/30 text-white shadow-xl`}
-              activeClassName="!bg-sky-500/80 !border-sky-200 shadow-[0_0_20px_rgba(56,189,248,0.5)]"
+                isPortrait ? 'w-[68px] h-[64px]' : 'w-[82px] h-[74px]'
+              } rounded-2xl bg-slate-950/65 backdrop-blur-md border-2 border-slate-400/50 text-white shadow-2xl`}
+              activeClassName="!bg-sky-500/80 !border-sky-200 shadow-[0_0_20px_rgba(56,189,248,0.55)]"
             >
-              <ChevronRight className={isPortrait ? 'w-7 h-7' : 'w-9 h-9'} />
-              <span className="text-[8px] font-black tracking-wider uppercase -mt-1">RIGHT</span>
+              <ChevronRight className={isPortrait ? 'w-7 h-7 stroke-[2.5]' : 'w-8 h-8 stroke-[2.5]'} />
+              <span className="text-[10px] font-black tracking-widest uppercase -mt-0.5">RIGHT</span>
             </HoldTouchButton>
           </div>
         ) : (
@@ -308,60 +300,29 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
       {/* ================= RIGHT THUMB ZONE ================= */}
       <div
-        className="fixed pointer-events-auto flex flex-col items-end gap-2"
+        className="fixed pointer-events-auto flex flex-col items-end gap-2.5"
         style={{ right: sideInsetRight, bottom: bottomOffset }}
       >
-        {/* Contextual Vehicle / Door / Horn Action Row */}
-        <div className="flex items-center gap-1.5">
-          {!stats.inVehicle && stats.nearDoorPrompt && (
-            <button
-              type="button"
-              data-touch-control="true"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                onDoorInteract();
-              }}
-              className="touch-none min-w-[52px] h-10 px-3 rounded-xl bg-emerald-600/90 active:scale-95 border-2 border-emerald-300 text-white font-black text-[11px] tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
-            >
-              <DoorOpen className="w-4 h-4" />
-              <span>DOOR</span>
-            </button>
-          )}
-
-          {!stats.inVehicle && stats.nearVehiclePrompt && (
-            <button
-              type="button"
-              data-touch-control="true"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                onEnterExitVehicle();
-              }}
-              className="touch-none min-w-[60px] h-10 px-3 rounded-xl bg-sky-600/95 active:scale-95 border-2 border-sky-200 text-white font-black text-[11px] tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_18px_rgba(56,189,248,0.45)]"
-            >
-              <Car className="w-4 h-4" />
-              <span>ENTER</span>
-            </button>
-          )}
-
-          {stats.inVehicle && (
-            <>
-              {isDriving && (
-                <button
-                  type="button"
-                  data-touch-control="true"
-                  aria-label="Horn"
-                  onPointerDown={(e) => {
-                    e.stopPropagation();
-                    e.preventDefault();
-                    onHorn();
-                  }}
-                  className="touch-none w-10 h-10 rounded-xl bg-slate-950/70 active:scale-95 border border-white/30 text-amber-300 flex items-center justify-center shadow-lg"
-                >
-                  <Volume2 className="w-4 h-4" />
-                </button>
-              )}
+        {isDriving ? (
+          /* EXACT 2-COLUMN DRIVING CLUSTER MATCHING REFERENCE SCREENSHOT */
+          <div className={`flex flex-col items-end ${isPortrait ? 'gap-2' : 'gap-2.5'}`}>
+            {/* Row 1: Horn + Orange EXIT */}
+            <div className={`flex items-center ${isPortrait ? 'gap-2' : 'gap-2.5'}`}>
+              <button
+                type="button"
+                data-touch-control="true"
+                aria-label="Horn"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onHorn();
+                }}
+                className={`touch-none ${
+                  isPortrait ? 'w-12 h-10' : 'w-14 h-11'
+                } rounded-2xl bg-slate-950/75 active:scale-95 backdrop-blur-md border border-slate-400/40 text-amber-400 flex items-center justify-center shadow-lg`}
+              >
+                <Volume2 className="w-5 h-5" />
+              </button>
 
               <button
                 type="button"
@@ -371,179 +332,210 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                   e.preventDefault();
                   onEnterExitVehicle();
                 }}
-                className="touch-none h-10 px-3 rounded-xl bg-amber-600/90 active:scale-95 border border-amber-300/80 text-white font-black text-[10px] tracking-wider uppercase flex items-center gap-1 shadow-lg"
+                className={`touch-none ${
+                  isPortrait ? 'w-[76px] h-10' : 'w-[90px] h-11'
+                } rounded-2xl bg-gradient-to-b from-amber-400 to-orange-500 active:scale-95 border border-amber-200/75 text-white font-black text-xs tracking-wider uppercase flex items-center justify-center gap-1.5 shadow-xl`}
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-4 h-4" />
                 <span>EXIT</span>
               </button>
-            </>
-          )}
-        </div>
-
-        {/* Portrait Driving Aux Row (Boost & Drift sit cleanly above Gas/Brake so width stays compact) */}
-        {isDriving && isPortrait && !isBoat && (
-          <div className="flex items-center gap-2">
-            <HoldTouchButton
-              ariaLabel="Drift"
-              onHoldChange={(active) => onKeyChange('Space', active)}
-              className="w-[56px] h-[38px] rounded-xl bg-slate-950/70 border border-white/35 text-white font-black shadow-lg"
-              activeClassName="!bg-orange-500 !border-white"
-            >
-              <span className="text-[10px] font-black tracking-wide">DRIFT</span>
-            </HoldTouchButton>
-
-            <HoldTouchButton
-              ariaLabel={isBike ? 'Wheelie' : 'M-Boost'}
-              onHoldChange={(active) => onKeyChange('ShiftLeft', active)}
-              className="w-[62px] h-[38px] rounded-xl bg-amber-500/80 border border-amber-200/80 text-slate-950 font-black shadow-lg flex-row gap-1"
-              activeClassName="!bg-amber-300 !border-white shadow-[0_0_20px_rgba(251,191,36,0.7)]"
-            >
-              <Flame className="w-3.5 h-3.5" />
-              <span className="text-[9px] font-black">{isBike ? 'WHEEL' : 'BOOST'}</span>
-            </HoldTouchButton>
-          </div>
-        )}
-
-        {/* Main Right-Thumb Action Cluster */}
-        {!stats.inVehicle ? (
-          /* ON-FOOT ACTION BUTTONS: Sprint Toggle + Large Jump */
-          <div className="flex items-end gap-2.5">
-            <button
-              type="button"
-              data-touch-control="true"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                const next = !sprintLocked;
-                setSprintLocked(next);
-                onSprintToggle(next);
-              }}
-              className={`touch-none ${
-                isPortrait ? 'w-[52px] h-[52px]' : 'w-[60px] h-[60px]'
-              } rounded-full backdrop-blur-md border-2 font-black text-[9px] tracking-wider uppercase flex flex-col items-center justify-center shadow-xl active:scale-95 transition-colors ${
-                sprintLocked
-                  ? 'bg-amber-500/90 border-white text-slate-950 shadow-[0_0_20px_rgba(245,158,11,0.5)]'
-                  : 'bg-slate-950/65 border-white/30 text-white'
-              }`}
-            >
-              <Zap className="w-4 h-4" />
-              <span>RUN</span>
-            </button>
-
-            <button
-              type="button"
-              data-touch-control="true"
-              onPointerDown={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                onJump();
-              }}
-              className={`touch-none ${
-                isPortrait ? 'w-[66px] h-[66px]' : 'w-[74px] h-[74px]'
-              } rounded-full bg-emerald-600/80 active:bg-emerald-400 active:scale-95 backdrop-blur-md border-2 border-emerald-200/80 text-white font-black text-[10px] tracking-wider uppercase flex flex-col items-center justify-center shadow-2xl`}
-            >
-              <ArrowUp className="w-5 h-5" />
-              <span>JUMP</span>
-            </button>
-          </div>
-        ) : isHelo ? (
-          /* HELICOPTER FLIGHT CONTROLS: Yaw L/R + Collective Up/Down */
-          <div className="flex items-end gap-2">
-            <div className="flex flex-col gap-1.5">
-              <HoldTouchButton
-                ariaLabel="Yaw Left"
-                onHoldChange={(active) => onKeyChange('KeyQ', active)}
-                className="w-11 h-11 rounded-xl bg-slate-950/65 border border-white/30 text-white shadow-lg"
-                activeClassName="!bg-amber-500/85 !border-white !text-slate-950"
-              >
-                <RotateCcw className="w-4 h-4" />
-                <span className="text-[8px] font-black">YAW L</span>
-              </HoldTouchButton>
-              <HoldTouchButton
-                ariaLabel="Yaw Right"
-                onHoldChange={(active) => onKeyChange('KeyE', active)}
-                className="w-11 h-11 rounded-xl bg-slate-950/65 border border-white/30 text-white shadow-lg"
-                activeClassName="!bg-amber-500/85 !border-white !text-slate-950"
-              >
-                <RotateCw className="w-4 h-4" />
-                <span className="text-[8px] font-black">YAW R</span>
-              </HoldTouchButton>
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <HoldTouchButton
-                ariaLabel="Ascend"
-                onHoldChange={(active) => onKeyChange('Space', active)}
-                className="w-[62px] h-[50px] rounded-2xl bg-emerald-600/80 border-2 border-emerald-300/80 text-white shadow-xl"
-                activeClassName="!bg-emerald-400 !text-slate-950"
-              >
-                <ChevronUp className="w-5 h-5" />
-                <span className="text-[8px] font-black -mt-0.5">ALT UP</span>
-              </HoldTouchButton>
-
-              <HoldTouchButton
-                ariaLabel="Descend"
-                onHoldChange={(active) => onKeyChange('ShiftLeft', active)}
-                className="w-[62px] h-[50px] rounded-2xl bg-rose-600/80 border-2 border-rose-300/80 text-white shadow-xl"
-                activeClassName="!bg-rose-400 !text-slate-950"
-              >
-                <ChevronDown className="w-5 h-5" />
-                <span className="text-[8px] font-black -mt-0.5">DOWN</span>
-              </HoldTouchButton>
-            </div>
-          </div>
-        ) : (
-          /* CAR / BIKE / BOAT PEDALS */
-          <div className="flex items-end gap-2">
-            {/* Landscape places Boost/Drift beside the pedals; Portrait places them cleanly above */}
-            {!isPortrait && !isBoat && (
-              <div className="flex flex-col gap-2">
-                <HoldTouchButton
-                  ariaLabel={isBike ? 'Wheelie' : 'M-Boost'}
-                  onHoldChange={(active) => onKeyChange('ShiftLeft', active)}
-                  className="w-[54px] h-[46px] rounded-xl bg-amber-500/75 border border-amber-200/80 text-slate-950 font-black shadow-lg"
-                  activeClassName="!bg-amber-300 !border-white shadow-[0_0_20px_rgba(251,191,36,0.7)]"
-                >
-                  <Flame className="w-4 h-4" />
-                  <span className="text-[8px] font-black">{isBike ? 'WHEEL' : 'BOOST'}</span>
-                </HoldTouchButton>
-
+            {/* Row 2: DRIFT + BOOST (Cars & Bikes) */}
+            {!isBoat && (
+              <div className={`flex items-center ${isPortrait ? 'gap-2' : 'gap-2.5'}`}>
                 <HoldTouchButton
                   ariaLabel="Drift"
                   onHoldChange={(active) => onKeyChange('Space', active)}
-                  className="w-[54px] h-[46px] rounded-xl bg-slate-950/70 border border-white/35 text-white font-black shadow-lg"
+                  className={`${
+                    isPortrait ? 'w-[68px] h-10' : 'w-[78px] h-11'
+                  } rounded-2xl bg-slate-950/75 backdrop-blur-md border border-slate-400/40 text-white font-black shadow-lg`}
                   activeClassName="!bg-orange-500 !border-white"
                 >
-                  <span className="text-[10px] font-black tracking-wide">DRIFT</span>
+                  <span className="text-[11px] font-black tracking-wider uppercase">DRIFT</span>
+                </HoldTouchButton>
+
+                <HoldTouchButton
+                  ariaLabel={isBike ? 'Wheelie' : 'M-Boost'}
+                  onHoldChange={(active) => onKeyChange('ShiftLeft', active)}
+                  className={`${
+                    isPortrait ? 'w-[76px] h-10' : 'w-[90px] h-11'
+                  } rounded-2xl bg-gradient-to-b from-amber-400 to-orange-500 border border-amber-200/75 text-slate-950 font-black shadow-xl flex-row gap-1`}
+                  activeClassName="!from-amber-300 !to-amber-400 !border-white shadow-[0_0_22px_rgba(251,191,36,0.75)]"
+                >
+                  <Flame className="w-4 h-4" />
+                  <span className="text-[11px] font-black tracking-wider uppercase">
+                    {isBike ? 'WHEEL' : 'BOOST'}
+                  </span>
                 </HoldTouchButton>
               </div>
             )}
 
-            {/* Brake / Reverse Pedal */}
-            <HoldTouchButton
-              ariaLabel="Brake or Reverse"
-              onHoldChange={(active) => onKeyChange('KeyS', active)}
-              className={`${
-                isPortrait ? 'w-[56px] h-[68px]' : 'w-[60px] h-[76px]'
-              } rounded-2xl bg-rose-600/75 backdrop-blur-md border-2 border-rose-300/75 text-white shadow-xl`}
-              activeClassName="!bg-rose-500 !border-white shadow-[0_0_18px_rgba(244,63,94,0.6)]"
-            >
-              <ChevronDown className="w-5 h-5" />
-              <span className="text-[9px] font-black tracking-wider uppercase">BRAKE</span>
-            </HoldTouchButton>
+            {/* Row 3: Primary Crimson BRAKE + Tall Emerald GAS Pedals */}
+            <div className={`flex items-end ${isPortrait ? 'gap-2' : 'gap-2.5'}`}>
+              <HoldTouchButton
+                ariaLabel="Brake or Reverse"
+                onHoldChange={(active) => onKeyChange('KeyS', active)}
+                className={`${
+                  isPortrait ? 'w-[72px] h-[78px]' : 'w-[84px] h-[88px]'
+                } rounded-2xl bg-gradient-to-b from-rose-500 to-rose-600 border-2 border-rose-300/70 text-white shadow-xl`}
+                activeClassName="!from-rose-400 !to-rose-500 !border-white shadow-[0_0_20px_rgba(244,63,94,0.65)]"
+              >
+                <ChevronDown className="w-7 h-7 stroke-[2.5]" />
+                <span className="text-[11px] font-black tracking-wider uppercase">BRAKE</span>
+              </HoldTouchButton>
 
-            {/* Gas / Throttle Pedal */}
-            <HoldTouchButton
-              ariaLabel="Accelerate"
-              onHoldChange={(active) => onKeyChange('KeyW', active)}
-              className={`${
-                isPortrait ? 'w-[62px] h-[84px]' : 'w-[66px] h-[94px]'
-              } rounded-2xl bg-emerald-600/80 backdrop-blur-md border-2 border-emerald-200/80 text-white shadow-2xl`}
-              activeClassName="!bg-emerald-400 !border-white !text-slate-950 shadow-[0_0_22px_rgba(16,185,129,0.65)]"
+              <HoldTouchButton
+                ariaLabel="Accelerate"
+                onHoldChange={(active) => onKeyChange('KeyW', active)}
+                className={`${
+                  isPortrait ? 'w-[76px] h-[94px]' : 'w-[90px] h-[108px]'
+                } rounded-2xl bg-gradient-to-b from-emerald-500 to-emerald-600 border-2 border-emerald-200/80 text-white shadow-2xl`}
+                activeClassName="!from-emerald-400 !to-emerald-500 !border-white !text-slate-950 shadow-[0_0_24px_rgba(16,185,129,0.7)]"
+              >
+                <ChevronUp className="w-8 h-8 stroke-[2.5]" />
+                <span className="text-[11px] font-black tracking-wider uppercase">GAS</span>
+              </HoldTouchButton>
+            </div>
+          </div>
+        ) : isHelo ? (
+          /* HELICOPTER FLIGHT CONTROLS: EXIT + Yaw L/R + Collective Up/Down */
+          <div className="flex flex-col items-end gap-2">
+            <button
+              type="button"
+              data-touch-control="true"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                onEnterExitVehicle();
+              }}
+              className="touch-none h-10 px-4 rounded-2xl bg-gradient-to-b from-amber-400 to-orange-500 active:scale-95 border border-amber-200/75 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
             >
-              <ChevronUp className="w-6 h-6" />
-              <span className="text-[10px] font-black tracking-wider uppercase">GAS</span>
-            </HoldTouchButton>
+              <LogOut className="w-4 h-4" />
+              <span>EXIT</span>
+            </button>
+
+            <div className="flex items-end gap-2">
+              <div className="flex flex-col gap-2">
+                <HoldTouchButton
+                  ariaLabel="Yaw Left"
+                  onHoldChange={(active) => onKeyChange('KeyQ', active)}
+                  className="w-12 h-12 rounded-2xl bg-slate-950/75 border border-slate-400/40 text-white shadow-lg"
+                  activeClassName="!bg-amber-500 !border-white !text-slate-950"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span className="text-[8px] font-black">YAW L</span>
+                </HoldTouchButton>
+                <HoldTouchButton
+                  ariaLabel="Yaw Right"
+                  onHoldChange={(active) => onKeyChange('KeyE', active)}
+                  className="w-12 h-12 rounded-2xl bg-slate-950/75 border border-slate-400/40 text-white shadow-lg"
+                  activeClassName="!bg-amber-500 !border-white !text-slate-950"
+                >
+                  <RotateCw className="w-4 h-4" />
+                  <span className="text-[8px] font-black">YAW R</span>
+                </HoldTouchButton>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <HoldTouchButton
+                  ariaLabel="Ascend"
+                  onHoldChange={(active) => onKeyChange('Space', active)}
+                  className="w-[68px] h-[52px] rounded-2xl bg-gradient-to-b from-emerald-500 to-emerald-600 border-2 border-emerald-200/80 text-white shadow-xl"
+                  activeClassName="!from-emerald-400 !to-emerald-500 !text-slate-950"
+                >
+                  <ChevronUp className="w-5 h-5" />
+                  <span className="text-[9px] font-black -mt-0.5">ALT UP</span>
+                </HoldTouchButton>
+
+                <HoldTouchButton
+                  ariaLabel="Descend"
+                  onHoldChange={(active) => onKeyChange('ShiftLeft', active)}
+                  className="w-[68px] h-[52px] rounded-2xl bg-gradient-to-b from-rose-500 to-rose-600 border-2 border-rose-300/70 text-white shadow-xl"
+                  activeClassName="!from-rose-400 !to-rose-500"
+                >
+                  <ChevronDown className="w-5 h-5" />
+                  <span className="text-[9px] font-black -mt-0.5">DOWN</span>
+                </HoldTouchButton>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* ON-FOOT CONTROLS: Contextual Door/Enter + Sprint + Jump */
+          <div className="flex flex-col items-end gap-2.5">
+            <div className="flex items-center gap-2">
+              {stats.nearDoorPrompt && (
+                <button
+                  type="button"
+                  data-touch-control="true"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onDoorInteract();
+                  }}
+                  className="touch-none h-11 px-4 rounded-2xl bg-emerald-600/95 active:scale-95 border-2 border-emerald-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
+                >
+                  <DoorOpen className="w-4 h-4" />
+                  <span>DOOR</span>
+                </button>
+              )}
+
+              {stats.nearVehiclePrompt && (
+                <button
+                  type="button"
+                  data-touch-control="true"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onEnterExitVehicle();
+                  }}
+                  className="touch-none h-11 px-4 rounded-2xl bg-sky-600/95 active:scale-95 border-2 border-sky-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_18px_rgba(56,189,248,0.45)]"
+                >
+                  <Car className="w-4 h-4" />
+                  <span>ENTER</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-end gap-2.5">
+              <button
+                type="button"
+                data-touch-control="true"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  const next = !sprintLocked;
+                  setSprintLocked(next);
+                  onSprintToggle(next);
+                }}
+                className={`touch-none ${
+                  isPortrait ? 'w-[54px] h-[54px]' : 'w-[62px] h-[62px]'
+                } rounded-full backdrop-blur-md border-2 font-black text-[10px] tracking-wider uppercase flex flex-col items-center justify-center shadow-xl active:scale-95 transition-colors ${
+                  sprintLocked
+                    ? 'bg-amber-400 border-white text-slate-950 shadow-[0_0_20px_rgba(251,191,36,0.55)]'
+                    : 'bg-slate-950/70 border-slate-400/50 text-white'
+                }`}
+              >
+                <Zap className="w-4 h-4" />
+                <span>RUN</span>
+              </button>
+
+              <button
+                type="button"
+                data-touch-control="true"
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onJump();
+                }}
+                className={`touch-none ${
+                  isPortrait ? 'w-[68px] h-[68px]' : 'w-[76px] h-[76px]'
+                } rounded-full bg-gradient-to-b from-emerald-500 to-emerald-600 active:from-emerald-400 active:to-emerald-500 active:scale-95 border-2 border-emerald-200/80 text-white font-black text-[11px] tracking-wider uppercase flex flex-col items-center justify-center shadow-2xl`}
+              >
+                <ArrowUp className="w-6 h-6" />
+                <span>JUMP</span>
+              </button>
+            </div>
           </div>
         )}
       </div>
