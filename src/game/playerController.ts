@@ -4,7 +4,7 @@
  */
 
 import * as THREE from 'three';
-import { PlayerStats } from '../types';
+import { PlayerStats, ControlMode } from '../types';
 import { DriveableVehicle, InteractiveDoor, WalkableSurface, INFRASTRUCTURE_BUILDING_THEMES, getTerrainElevation, getWaveHeight, getDistanceOutsideCoast } from './worldGenerator';
 import { RaceTrackData } from './raceTrack';
 import { gameAudio } from '../audio/soundEngine';
@@ -72,6 +72,10 @@ export class PlayerController {
 
   // Input & Camera Control States
   private keys: Record<string, boolean> = {};
+  public controlMode: ControlMode = 'pc';
+  private virtualJoyX: number = 0; // -1 (left) to +1 (right)
+  private virtualJoyY: number = 0; // -1 (back) to +1 (forward)
+  private virtualSprint: boolean = false;
   public mouseDeltaX: number = 0;
   public mouseDeltaY: number = 0;
   private camYaw: number = 0;
@@ -397,8 +401,57 @@ export class PlayerController {
     this.setupInputs();
   }
 
+  public setControlMode(mode: ControlMode) {
+    this.controlMode = mode;
+    this.clearVirtualInputs();
+    if (mode === 'mobile') {
+      this.exitPointerLock();
+    }
+  }
+
   public setVirtualKey(code: string, active: boolean) {
     this.keys[code] = active;
+  }
+
+  public setVirtualJoystick(x: number, y: number) {
+    this.virtualJoyX = THREE.MathUtils.clamp(x, -1, 1);
+    this.virtualJoyY = THREE.MathUtils.clamp(y, -1, 1);
+  }
+
+  public setVirtualSprint(active: boolean) {
+    this.virtualSprint = active;
+  }
+
+  public clearVirtualInputs() {
+    this.keys = {};
+    this.virtualJoyX = 0;
+    this.virtualJoyY = 0;
+    this.virtualSprint = false;
+  }
+
+  public triggerJump() {
+    if (!this.inVehicle && !this.isJumping) {
+      this.isJumping = true;
+      this.playerVelocity.y = 7.5;
+      gameAudio.playJumpSound();
+    }
+  }
+
+  public triggerDoorInteract() {
+    this.interactWithNearbyDoor();
+  }
+
+  public triggerHorn() {
+    if (this.inVehicle) {
+      gameAudio.playHorn();
+    }
+  }
+
+  public applyCameraLookDelta(dx: number, dy: number) {
+    if (!this.isPlaying) return;
+    this.camYaw -= dx * 0.0052;
+    this.camPitch = Math.max(-0.22, Math.min(1.08, this.camPitch + dy * 0.0046));
+    this.manualLookTimer = 1.8;
   }
 
   public triggerEnterExitVehicle() {
@@ -420,6 +473,7 @@ export class PlayerController {
   }
 
   public requestPointerLock() {
+    if (this.controlMode === 'mobile') return;
     const el = this.canvasElement;
     if (!el || typeof el.requestPointerLock !== 'function') {
       this.pointerLockBlocked = true;
@@ -534,8 +588,8 @@ export class PlayerController {
       const target = e.target as HTMLElement | null;
       if (target && target.tagName !== 'CANVAS') return;
 
-      // Attach PC mouse motion to camera via Pointer Lock on canvas click during gameplay
-      if (this.isPlaying && !document.pointerLockElement && !this.pointerLockBlocked) {
+      // Attach PC mouse motion to camera via Pointer Lock on canvas click during gameplay (PC mode only)
+      if (this.controlMode === 'pc' && this.isPlaying && !document.pointerLockElement && !this.pointerLockBlocked) {
         this.requestPointerLock();
       }
 
@@ -603,14 +657,15 @@ export class PlayerController {
       }
     };
 
-    // Touch swipe look controls for mobile / touch devices
+    // Multi-touch safe swipe look controls for mobile / touch devices (never interferes with HUD buttons or joystick)
     let touchStartX = 0;
     let touchStartY = 0;
     let activeTouchId: number | null = null;
 
     const onTouchStart = (e: TouchEvent) => {
+      if (!this.isPlaying) return;
       const target = e.target as HTMLElement | null;
-      if (target && target.tagName !== 'CANVAS') return;
+      if (!target || target.tagName !== 'CANVAS' || target.closest('[data-touch-control]')) return;
       if (e.changedTouches.length > 0 && activeTouchId === null) {
         const t = e.changedTouches[0];
         activeTouchId = t.identifier;
@@ -620,16 +675,17 @@ export class PlayerController {
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (activeTouchId === null) return;
+      if (activeTouchId === null || !this.isPlaying) return;
       for (let i = 0; i < e.changedTouches.length; i++) {
         const t = e.changedTouches[i];
         if (t.identifier === activeTouchId) {
+          e.preventDefault();
           const dx = t.clientX - touchStartX;
           const dy = t.clientY - touchStartY;
           touchStartX = t.clientX;
           touchStartY = t.clientY;
-          this.camYaw -= dx * 0.0055;
-          this.camPitch = Math.max(-0.2, Math.min(1.1, this.camPitch + dy * 0.0055));
+          this.camYaw -= dx * 0.0056;
+          this.camPitch = Math.max(-0.2, Math.min(1.1, this.camPitch + dy * 0.0048));
           this.manualLookTimer = 1.8;
           break;
         }
@@ -657,7 +713,7 @@ export class PlayerController {
     window.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('contextmenu', onContextMenu);
     window.addEventListener('touchstart', onTouchStart, { passive: true });
-    window.addEventListener('touchmove', onTouchMove, { passive: true });
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
     window.addEventListener('touchend', onTouchEnd, { passive: true });
     window.addEventListener('touchcancel', onTouchEnd, { passive: true });
 
@@ -728,7 +784,13 @@ export class PlayerController {
   private nearestDoor: InteractiveDoor | null = null;
 
   public update(delta: number, vehicles: DriveableVehicle[], doors: InteractiveDoor[] = []) {
-    this.isSprinting = !!(this.keys['ShiftLeft'] || this.keys['ShiftRight']);
+    const joyMag = Math.hypot(this.virtualJoyX, this.virtualJoyY);
+    this.isSprinting = !!(
+      this.keys['ShiftLeft'] ||
+      this.keys['ShiftRight'] ||
+      this.virtualSprint ||
+      (!this.inVehicle && joyMag > 0.9)
+    );
     this.activeDoors = doors;
 
     if (this.inVehicle && this.activeVehicle) {
@@ -828,6 +890,12 @@ export class PlayerController {
     if (this.keys['KeyS'] || this.keys['ArrowDown']) moveZ += 1;
     if (this.keys['KeyA'] || this.keys['ArrowLeft']) moveX -= 1;
     if (this.keys['KeyD'] || this.keys['ArrowRight']) moveX += 1;
+
+    // Blend smooth 360° mobile analog virtual joystick
+    if (Math.abs(this.virtualJoyX) > 0.08 || Math.abs(this.virtualJoyY) > 0.08) {
+      moveX += this.virtualJoyX;
+      moveZ -= this.virtualJoyY;
+    }
 
     const inputLen = Math.hypot(moveX, moveZ);
     if (inputLen > 0.01) {
@@ -1075,13 +1143,13 @@ export class PlayerController {
     if (v.mainRotor) v.mainRotor.rotation.y = v.rotorAngle;
     if (v.tailRotor) v.tailRotor.rotation.z = v.rotorAngle * 4.5; // Tail rotor spins 4.5x faster
 
-    // 2. Flight Inputs
+    // 2. Flight Inputs (Keyboard + Mobile Analog Cyclic Stick)
     const collectiveUp = this.keys['Space'] ? 1 : 0;
     const collectiveDown = (this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.keys['KeyC']) ? 1 : 0;
-    const pitchForward = (this.keys['KeyW'] || this.keys['ArrowUp']) ? 1 : 0;
-    const pitchBack = (this.keys['KeyS'] || this.keys['ArrowDown']) ? 1 : 0;
-    const rollLeft = (this.keys['KeyA'] || this.keys['ArrowLeft']) ? 1 : 0;
-    const rollRight = (this.keys['KeyD'] || this.keys['ArrowRight']) ? 1 : 0;
+    const pitchForward = (this.keys['KeyW'] || this.keys['ArrowUp']) ? 1 : Math.max(0, this.virtualJoyY);
+    const pitchBack = (this.keys['KeyS'] || this.keys['ArrowDown']) ? 1 : Math.max(0, -this.virtualJoyY);
+    const rollLeft = (this.keys['KeyA'] || this.keys['ArrowLeft']) ? 1 : Math.max(0, -this.virtualJoyX);
+    const rollRight = (this.keys['KeyD'] || this.keys['ArrowRight']) ? 1 : Math.max(0, this.virtualJoyX);
     const yawLeft = this.keys['KeyQ'] ? 1 : 0;
     const yawRight = this.keys['KeyE'] ? 1 : 0;
 
@@ -1264,9 +1332,11 @@ export class PlayerController {
     const speedRatio = Math.min(1.0, Math.abs(v.speed) / v.maxSpeed);
     const speedKmh = Math.round(Math.abs(v.speed) * 3.6);
 
-    // 1. Steering Geometry with Responsive Low-Speed Lock & High-Speed Precision
+    // 1. Steering Geometry with Responsive Low-Speed Lock & High-Speed Precision (Keyboard + Touch Pads + Analog Stick)
     const maxLock = isBoat ? 0.42 : (isBike ? 0.50 : THREE.MathUtils.lerp(0.62, 0.24, speedRatio));
-    const targetSteerAngle = (steerLeft - steerRight) * maxLock;
+    const analogSteer = Math.abs(this.virtualJoyX) > 0.06 ? -this.virtualJoyX : 0;
+    const steerInput = THREE.MathUtils.clamp((steerLeft - steerRight) + analogSteer, -1, 1);
+    const targetSteerAngle = steerInput * maxLock;
     v.steerAngle = THREE.MathUtils.damp(v.steerAngle ?? 0, targetSteerAngle, isBoat ? 6.0 : (isBike ? 15.0 : 13.0), delta);
 
     // Articulate front steering pivots or bike fork

@@ -5,6 +5,17 @@
 
 export type GameMode = 'title' | 'playing' | 'map' | 'paused';
 
+export type ControlMode = 'pc' | 'mobile';
+
+export interface DeviceEnvironment {
+  detectedPlatform: ControlMode;
+  isTouchDevice: boolean;
+  isPortrait: boolean;
+  isLowPowerMobile: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
 export interface PlayerStats {
   health: number; // 0 to 100
   armor: number;  // 0 to 100

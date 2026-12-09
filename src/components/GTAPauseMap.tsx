@@ -77,16 +77,16 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/95 flex flex-col text-slate-100 select-none animate-in fade-in duration-200">
       {/* GTA 5 Pause Menu Top Navigation Bar */}
-      <header className="h-14 bg-slate-900 border-b border-slate-800 px-6 flex items-center justify-between">
-        <div className="flex items-center gap-8">
-          <div className="flex items-center gap-2">
-            <span className="text-xl font-black italic tracking-tighter text-amber-400 font-serif">V</span>
-            <span className="text-sm font-bold tracking-widest uppercase text-slate-200">
-              Indian Subcontinent · Open World
+      <header className="h-12 sm:h-14 bg-slate-900 border-b border-slate-800 px-3 sm:px-6 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-4 sm:gap-8 min-w-0">
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-lg sm:text-xl font-black italic tracking-tighter text-amber-400 font-serif">V</span>
+            <span className="text-xs sm:text-sm font-bold tracking-widest uppercase text-slate-200 truncate">
+              Open World GPS Map
             </span>
           </div>
 
-          <nav className="flex items-center gap-1">
+          <nav className="hidden md:flex items-center gap-1">
             <button className="px-4 py-1.5 rounded bg-white text-slate-950 font-black text-xs tracking-wider uppercase shadow">
               MAP
             </button>
@@ -127,13 +127,13 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
         </div>
       </header>
 
-      {/* Main Map Playfield & Side Legend */}
-      <div className="flex-1 flex overflow-hidden">
+      {/* Main Map Playfield & Side Legend (Vertical split on portrait phone, horizontal on landscape/PC) */}
+      <div className="flex-1 flex flex-col sm:flex-row overflow-hidden min-h-0">
         {/* Full Interactive Vector & Topographic Map */}
-        <div className="flex-1 relative bg-[#0a1624] overflow-hidden flex items-center justify-center">
+        <div className="h-[52%] sm:h-auto sm:flex-1 relative bg-[#0a1624] overflow-hidden flex items-center justify-center shrink-0 sm:shrink">
           <svg
             viewBox="0 0 1000 1000"
-            className="w-full h-full max-w-[90vh] max-h-[90vh] cursor-crosshair"
+            className="w-full h-full max-w-[90vh] max-h-full cursor-crosshair"
             onClick={handleMapClick}
           >
             {/* Background Grid */}
@@ -322,15 +322,15 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
           )}
         </div>
 
-        {/* Right Side Location Legend & Quick Fast-Travel Teleport */}
-        <div className="w-80 bg-slate-900/90 border-l border-slate-800 p-4 flex flex-col justify-between">
-          <div>
-            <div className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-2">
+        {/* Bottom (Portrait) / Right (Landscape/PC) Location Legend & Fast Travel */}
+        <div className="flex-1 sm:flex-none w-full sm:w-72 md:w-80 bg-slate-900/90 border-t sm:border-t-0 sm:border-l border-slate-800 p-3 sm:p-4 flex flex-col justify-between overflow-hidden min-h-0">
+          <div className="flex flex-col min-h-0 flex-1">
+            <div className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-400 mb-2 sm:mb-3 flex items-center gap-2 shrink-0">
               <LocateFixed className="w-4 h-4 text-emerald-400" />
-              <span>Map Blips &amp; Locations</span>
+              <span>Locations &amp; Fast Travel</span>
             </div>
 
-            <div className="space-y-2 max-h-[60vh] overflow-y-auto pr-1">
+            <div className="space-y-2 overflow-y-auto pr-1 flex-1">
               {blips.map(blip => {
                 const isSelected = selectedBlip?.id === blip.id;
                 return (
@@ -379,16 +379,16 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
         </div>
       </div>
 
-      {/* GTA 5 Bottom Prompt Bar */}
-      <footer className="h-10 bg-slate-900 border-t border-slate-800 px-6 flex items-center justify-between text-xs text-slate-400">
+      {/* GTA 5 Bottom Prompt Bar (Hidden on short landscape phones to maximize map canvas) */}
+      <footer className="hidden sm:flex h-9 bg-slate-900 border-t border-slate-800 px-6 items-center justify-between text-xs text-slate-400 shrink-0">
         <div className="flex items-center gap-6">
           <span><kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-slate-200 font-mono">ESC / M</kbd> Back</span>
-          <span><kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-slate-200 font-mono">L-CLICK</kbd> Set Waypoint</span>
-          <span><kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-slate-200 font-mono">F / ENTER</kbd> Enter/Exit Vehicle</span>
+          <span><kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-slate-200 font-mono">CLICK / TAP</kbd> Set Waypoint</span>
+          <span><kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-slate-200 font-mono">F</kbd> Enter/Exit Vehicle</span>
         </div>
         <div className="flex items-center gap-2 text-emerald-400 font-medium">
           <Shield className="w-3.5 h-3.5" />
-          <span>Universal Accessible Safehouse &amp; Sensory Park Active</span>
+          <span>116 km Grand Racing Circuit &amp; Open World Active</span>
         </div>
       </footer>
     </div>

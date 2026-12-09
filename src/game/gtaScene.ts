@@ -7,9 +7,10 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildGTAWorld, WorldProps } from './worldGenerator';
 import { PlayerController } from './playerController';
-import { PlayerStats, GameMode } from '../types';
+import { PlayerStats, GameMode, ControlMode } from '../types';
 import { ParticleSystem } from './particles';
 import { gameAudio } from '../audio/soundEngine';
+import { detectDeviceEnvironment } from '../utils/deviceDetector';
 
 interface AtmosphereKeyframe {
   t: number; // 0.0 (midnight) -> 0.25 (06:00 sunrise) -> 0.50 (12:00 noon) -> 0.75 (18:00 sunset) -> 1.0
@@ -190,6 +191,8 @@ export class GTAScene {
   public scene: THREE.Scene;
   public camera: THREE.PerspectiveCamera;
   private isSoftwareGl: boolean;
+  private isMobileDevice: boolean;
+  public controlMode: ControlMode = 'pc';
 
   // Game Systems
   public world: WorldProps;
@@ -256,18 +259,28 @@ export class GTAScene {
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
 
-    // 1. Renderer Setup (Optimized pixel ratio cap for crisp, smooth web gameplay)
+    // Detect PC vs Mobile hardware environment for GPU optimization
+    const initialEnv = detectDeviceEnvironment();
+    this.isMobileDevice = initialEnv.detectedPlatform === 'mobile';
+    this.controlMode = initialEnv.detectedPlatform;
+
+    // 1. Renderer Setup (Adaptive pixel ratio & AA cap for smooth 60 FPS on both Mobile & PC GPUs)
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobileDevice,
       powerPreference: 'high-performance',
       alpha: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.14;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    const maxPixelRatio = this.isSoftwareGl
+      ? 1
+      : this.isMobileDevice
+      ? Math.min(window.devicePixelRatio, 1.15)
+      : Math.min(window.devicePixelRatio, 1.5);
+    this.renderer.setPixelRatio(maxPixelRatio);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.isMobileDevice ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     container.appendChild(this.renderer.domElement);
 
@@ -281,12 +294,14 @@ export class GTAScene {
     this.scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
     pmremGenerator.dispose();
 
-    // 4. Camera (Extended 1250m far plane so sky dome, clouds, and coastal fog blend naturally)
+    // 4. Camera (Adaptive FOV: 72° in vertical portrait phone for wide view, 60° mobile landscape, 55° PC)
+    const initAspect = container.clientWidth / Math.max(1, container.clientHeight);
+    const initFov = this.getTargetFov(initAspect);
     this.camera = new THREE.PerspectiveCamera(
-      55,
-      container.clientWidth / container.clientHeight,
+      initFov,
+      initAspect,
       0.15,
-      1250
+      this.isMobileDevice ? 980 : 1250
     );
     this.camera.position.set(25, 12, 90);
 
@@ -422,14 +437,16 @@ export class GTAScene {
     this.sunLight = new THREE.DirectionalLight(0xfff5e0, 2.2);
     this.sunLight.position.set(80, 120, 60);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 1024;
-    this.sunLight.shadow.mapSize.height = 1024;
+    const shadowSize = this.isMobileDevice ? 512 : 1024;
+    const shadowSpan = this.isMobileDevice ? 38 : 55;
+    this.sunLight.shadow.mapSize.width = shadowSize;
+    this.sunLight.shadow.mapSize.height = shadowSize;
     this.sunLight.shadow.camera.near = 10;
-    this.sunLight.shadow.camera.far = 280;
-    this.sunLight.shadow.camera.left = -55;
-    this.sunLight.shadow.camera.right = 55;
-    this.sunLight.shadow.camera.top = 55;
-    this.sunLight.shadow.camera.bottom = -55;
+    this.sunLight.shadow.camera.far = this.isMobileDevice ? 220 : 280;
+    this.sunLight.shadow.camera.left = -shadowSpan;
+    this.sunLight.shadow.camera.right = shadowSpan;
+    this.sunLight.shadow.camera.top = shadowSpan;
+    this.sunLight.shadow.camera.bottom = -shadowSpan;
     this.sunLight.shadow.bias = -0.0005;
     this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
@@ -459,12 +476,35 @@ export class GTAScene {
       this.world.raceTrack
     );
     this.player.particleSystem = this.particleSystem;
+    this.player.setControlMode(this.controlMode);
     this.player.syncClockFromCycle(this.timeCycle);
     this.scene.add(this.player.characterGroup);
 
     // 11. Event Listeners & Loop
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('orientationchange', this.onResize);
     this.startLoop();
+  }
+
+  private getTargetFov(aspect: number): number {
+    if (this.controlMode === 'mobile' || this.isMobileDevice) {
+      return aspect < 1 ? 72 : 60;
+    }
+    return aspect < 0.85 ? 68 : 55;
+  }
+
+  public setControlMode(mode: ControlMode) {
+    this.controlMode = mode;
+    this.player.setControlMode(mode);
+    const aspect = this.container.clientWidth / Math.max(1, this.container.clientHeight);
+    const targetFov = this.getTargetFov(aspect);
+    if (this.camera.fov !== targetFov) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
+    if (mode === 'mobile') {
+      this.player.exitPointerLock();
+    }
   }
 
   public setGameMode(mode: GameMode) {
@@ -473,11 +513,15 @@ export class GTAScene {
     if (mode === 'playing') {
       gameAudio.resumeAmbient();
       this.player.snapCameraBehindTarget();
-      this.player.requestPointerLock();
+      if (this.controlMode === 'pc') {
+        this.player.requestPointerLock();
+      }
     } else if (mode === 'title') {
+      this.player.clearVirtualInputs();
       this.player.exitPointerLock();
       gameAudio.stopAll();
     } else {
+      this.player.clearVirtualInputs();
       this.player.exitPointerLock();
       gameAudio.stopVehicleEngine();
     }
@@ -500,8 +544,10 @@ export class GTAScene {
   private onResize = () => {
     if (!this.container || !this.renderer || !this.camera) return;
     const width = this.container.clientWidth;
-    const height = this.container.clientHeight;
-    this.camera.aspect = width / height;
+    const height = Math.max(1, this.container.clientHeight);
+    const aspect = width / height;
+    this.camera.aspect = aspect;
+    this.camera.fov = this.getTargetFov(aspect);
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
   };
@@ -537,9 +583,10 @@ export class GTAScene {
       if (this.gameMode === 'playing') {
         this.player.update(delta, this.world.vehicles, this.world.doors);
 
-        // Throttle React HUD/Minimap updates to ~12 Hz (avoids 60 FPS React re-render lag)
+        // Throttle React HUD/Minimap updates (slightly lighter on mobile for locked 60 FPS)
         this.hudSyncAccum += delta;
-        if (this.hudSyncAccum >= 0.08 && this.onStatsUpdate) {
+        const hudInterval = this.isMobileDevice ? 0.11 : 0.08;
+        if (this.hudSyncAccum >= hudInterval && this.onStatsUpdate) {
           this.hudSyncAccum = 0;
           this.onStatsUpdate({ ...this.player.stats });
         }
@@ -698,6 +745,7 @@ export class GTAScene {
     this.isDisposed = true;
     gameAudio.stopAll();
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('orientationchange', this.onResize);
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.player.dispose();

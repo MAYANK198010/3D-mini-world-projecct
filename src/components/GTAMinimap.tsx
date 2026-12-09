@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect, useRef } from 'react';
-import { MapBlip, PlayerStats } from '../types';
+import { MapBlip, PlayerStats, ControlMode } from '../types';
 
 interface GTAMinimapProps {
   playerX: number;
@@ -14,6 +14,8 @@ interface GTAMinimapProps {
   blips: MapBlip[];
   customWaypoint: { x: number; z: number } | null;
   onOpenPauseMap: () => void;
+  controlMode: ControlMode;
+  isPortrait?: boolean;
 }
 
 export const GTAMinimap: React.FC<GTAMinimapProps> = ({
@@ -23,7 +25,9 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
   stats,
   blips,
   customWaypoint,
-  onOpenPauseMap
+  onOpenPauseMap,
+  controlMode,
+  isPortrait = false
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -236,39 +240,59 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
     ctx.restore();
   }, [playerX, playerZ, playerHeading, stats, blips, customWaypoint]);
 
+  const isMobile = controlMode === 'mobile';
+  const radarSizeClass = isMobile
+    ? isPortrait
+      ? 'w-[82px] h-[82px]'
+      : 'w-[96px] h-[96px]'
+    : 'w-[180px] h-[180px]';
+  const barWidthClass = isMobile ? (isPortrait ? 'w-[88px]' : 'w-[104px]') : 'w-[170px]';
+
   return (
-    <div className="fixed bottom-4 left-4 z-30 flex flex-col items-start gap-1 select-none pointer-events-auto">
+    <div
+      data-touch-control="true"
+      className={
+        isMobile
+          ? 'fixed top-2.5 left-3 z-30 flex flex-col items-start gap-1 select-none pointer-events-auto'
+          : 'fixed bottom-4 left-4 z-30 flex flex-col items-start gap-1 select-none pointer-events-auto'
+      }
+      style={
+        isMobile
+          ? { left: 'max(10px, env(safe-area-inset-left))', top: 'max(8px, env(safe-area-inset-top))' }
+          : undefined
+      }
+    >
       {/* Clickable Radar Map */}
       <div
         onClick={onOpenPauseMap}
         className="relative cursor-pointer group"
-        title="Click or press 'M' to open Full World GPS Map"
+        title={isMobile ? 'Tap to open Full World GPS Map' : "Click or press 'M' to open Full World GPS Map"}
       >
         <canvas
           ref={canvasRef}
           width={180}
           height={180}
-          className="rounded-full shadow-2xl filter drop-shadow-[0_8px_16px_rgba(0,0,0,0.8)] border border-slate-700/60 transition-transform group-hover:scale-105"
+          className={`rounded-full shadow-2xl filter drop-shadow-[0_8px_16px_rgba(0,0,0,0.8)] border border-slate-700/60 transition-transform group-hover:scale-105 ${radarSizeClass}`}
         />
 
         {/* Hover hint */}
-        <div className="absolute inset-0 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 bg-black/40 text-[10px] text-white font-bold tracking-wider uppercase transition-opacity">
-          Open GPS Map [M]
-        </div>
+        {!isMobile && (
+          <div className="absolute inset-0 rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 bg-black/40 text-[10px] text-white font-bold tracking-wider uppercase transition-opacity">
+            Open GPS Map [M]
+          </div>
+        )}
       </div>
 
-      {/* GTA 5 Health & Armor Arcs underneath radar */}
-      <div className="w-[170px] px-1 flex flex-col gap-1 -mt-1">
+      {/* GTA 5 Health & Armor Bars underneath radar */}
+      <div className={`${barWidthClass} px-0.5 flex flex-col gap-1 -mt-0.5`}>
         {/* Health Bar (Green) & Armor Bar (Blue) */}
-        <div className="flex gap-1.5 h-1.5 w-full">
-          {/* Health Bar */}
+        <div className="flex gap-1 h-1.5 w-full">
           <div className="flex-1 bg-black/80 rounded-full overflow-hidden border border-slate-700/80">
             <div
               className="h-full bg-emerald-500 transition-all duration-200"
               style={{ width: `${stats.health}%` }}
             />
           </div>
-          {/* Armor Bar */}
           <div className="flex-1 bg-black/80 rounded-full overflow-hidden border border-slate-700/80">
             <div
               className="h-full bg-cyan-400 transition-all duration-200"
@@ -278,11 +302,15 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
         </div>
 
         {/* Street & Zone Name Readout */}
-        <div className="flex items-center justify-between text-slate-200 text-[11px] font-bold tracking-wider uppercase bg-slate-950/85 px-2 py-0.5 rounded border border-slate-800 shadow">
-          <span className="truncate max-w-[110px]">{stats.zoneName}</span>
-          <span className="font-mono text-amber-400 tabular-nums text-[10px]">
-            {stats.speedKmh.toString().padStart(3, '0')} KM/H
+        <div className="flex items-center justify-between text-slate-200 text-[9px] sm:text-[10px] font-bold tracking-wider uppercase bg-slate-950/85 px-1.5 py-0.5 rounded border border-slate-800 shadow">
+          <span className={`truncate ${isMobile ? (isPortrait ? 'max-w-[78px]' : 'max-w-[92px]') : 'max-w-[110px]'}`}>
+            {stats.zoneName}
           </span>
+          {!isMobile && (
+            <span className="font-mono text-amber-400 tabular-nums text-[10px]">
+              {stats.speedKmh.toString().padStart(3, '0')} KM/H
+            </span>
+          )}
         </div>
       </div>
     </div>

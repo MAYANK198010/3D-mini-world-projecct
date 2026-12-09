@@ -3,18 +3,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { GTAScene } from './game/gtaScene';
 import { GTATitleScreen } from './components/GTATitleScreen';
 import { GTAMinimap } from './components/GTAMinimap';
 import { GTAPauseMap } from './components/GTAPauseMap';
 import { GTAHud } from './components/GTAHud';
+import { MobileControls } from './components/MobileControls';
 import { GameMode, PlayerStats, MapBlip } from './types';
 import { gameAudio } from './audio/soundEngine';
+import { useDevicePlatform } from './utils/deviceDetector';
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const gtaSceneRef = useRef<GTAScene | null>(null);
+
+  // Automatic PC vs Mobile Device Detection + Live Manual Override
+  const { env, controlMode, setControlMode } = useDevicePlatform();
 
   // Game States
   const [gameMode, setGameMode] = useState<GameMode>('title');
@@ -26,13 +31,13 @@ export default function App() {
     zoneName: 'Universal Safehouse Hill',
     speedKmh: 0,
     inVehicle: false,
-    vehicleType: 'none'
+    vehicleType: 'none',
   });
 
   const [playerPos, setPlayerPos] = useState<{ x: number; z: number; heading: number }>({
     x: 14,
     z: 60,
-    heading: Math.PI
+    heading: Math.PI,
   });
 
   const [blips, setBlips] = useState<MapBlip[]>([]);
@@ -53,7 +58,7 @@ export default function App() {
       setPlayerPos({
         x: gta.player.playerPosition.x,
         z: gta.player.playerPosition.z,
-        heading: gta.player.playerHeading
+        heading: gta.player.playerHeading,
       });
     };
 
@@ -62,6 +67,11 @@ export default function App() {
       gtaSceneRef.current = null;
     };
   }, []);
+
+  // Keep Three.js scene & PlayerController synchronized with active PC / Mobile control mode
+  useEffect(() => {
+    gtaSceneRef.current?.setControlMode(controlMode);
+  }, [controlMode]);
 
   // Global Keyboard Shortcuts (M or Esc to open/close GPS World Map)
   useEffect(() => {
@@ -89,6 +99,7 @@ export default function App() {
 
   const handleStartGame = () => {
     setGameMode('playing');
+    gtaSceneRef.current?.setControlMode(controlMode);
     gtaSceneRef.current?.setGameMode('playing');
   };
 
@@ -113,12 +124,12 @@ export default function App() {
     setPlayerPos({
       x,
       z,
-      heading: gtaSceneRef.current?.player.playerHeading || 0
+      heading: gtaSceneRef.current?.player.playerHeading || 0,
     });
   };
 
   const handleToggleWantedLevel = () => {
-    setPlayerStats(prev => {
+    setPlayerStats((prev) => {
       const nextLevel = (prev.wantedLevel + 1) % 6; // 0 to 5 stars
       if (gtaSceneRef.current) {
         gtaSceneRef.current.player.stats.wantedLevel = nextLevel;
@@ -134,32 +145,70 @@ export default function App() {
     gameAudio.setMuted(next);
   };
 
+  // Stable mobile control callbacks
+  const handleJoystickChange = useCallback((x: number, y: number) => {
+    gtaSceneRef.current?.player.setVirtualJoystick(x, y);
+  }, []);
+
+  const handleVirtualKeyChange = useCallback((code: string, active: boolean) => {
+    gtaSceneRef.current?.player.setVirtualKey(code, active);
+  }, []);
+
+  const handleSprintToggle = useCallback((active: boolean) => {
+    gtaSceneRef.current?.player.setVirtualSprint(active);
+  }, []);
+
+  const handleJump = useCallback(() => {
+    gtaSceneRef.current?.player.triggerJump();
+  }, []);
+
+  const handleEnterExitVehicle = useCallback(() => {
+    gtaSceneRef.current?.player.triggerEnterExitVehicle();
+  }, []);
+
+  const handleDoorInteract = useCallback(() => {
+    gtaSceneRef.current?.player.triggerDoorInteract();
+  }, []);
+
+  const handleHorn = useCallback(() => {
+    gtaSceneRef.current?.player.triggerHorn();
+  }, []);
+
   return (
-    <div className="relative w-screen h-screen overflow-hidden bg-slate-950 font-sans select-none">
+    <div className="relative w-screen h-[100dvh] overflow-hidden bg-slate-950 font-sans select-none">
       {/* 3D WebGL Canvas Viewport */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full cursor-crosshair" />
 
-      {/* 1. Title Screen & Cinematic Game Shell */}
+      {/* 1. Title Screen & PC/Mobile Control Selector */}
       {gameMode === 'title' && (
-        <GTATitleScreen onStartGame={handleStartGame} />
+        <GTATitleScreen
+          onStartGame={handleStartGame}
+          controlMode={controlMode}
+          detectedPlatform={env.detectedPlatform}
+          onChangeControlMode={setControlMode}
+        />
       )}
 
-      {/* 2. In-Game HUD (Cash, Wanted Level Stars, Mission Objectives) */}
+      {/* 2. In-Game HUD + Adaptive Minimap + Mobile Touch Gamepad */}
       {gameMode === 'playing' && (
         <>
           <GTAHud
             stats={playerStats}
             isMuted={isMuted}
+            controlMode={controlMode}
+            detectedPlatform={env.detectedPlatform}
+            isPortrait={env.isPortrait}
+            onChangeControlMode={setControlMode}
             onToggleMute={handleToggleMute}
             onToggleWantedLevel={handleToggleWantedLevel}
             onOpenPauseMap={handleOpenPauseMap}
-            onEnterExitVehicle={() => gtaSceneRef.current?.player.triggerEnterExitVehicle()}
+            onEnterExitVehicle={handleEnterExitVehicle}
             onCycleCamera={() => gtaSceneRef.current?.player.cycleCameraMode()}
             onCycleTimeOfDay={() => gtaSceneRef.current?.cycleTimeOfDay()}
             onExitGame={handleExitGame}
           />
 
-          {/* GTA 5 Radar / Minimap in Bottom-Left */}
+          {/* Adaptive Radar / Minimap (Bottom-Left on PC, Compact Top-Left on Mobile) */}
           <GTAMinimap
             playerX={playerPos.x}
             playerZ={playerPos.z}
@@ -168,7 +217,24 @@ export default function App() {
             blips={blips}
             customWaypoint={customWaypoint}
             onOpenPauseMap={handleOpenPauseMap}
+            controlMode={controlMode}
+            isPortrait={env.isPortrait}
           />
+
+          {/* Adaptive Mobile Touch Controls (Works cleanly in Vertical Portrait & Horizontal Landscape) */}
+          {controlMode === 'mobile' && (
+            <MobileControls
+              stats={playerStats}
+              isPortrait={env.isPortrait}
+              onJoystickChange={handleJoystickChange}
+              onKeyChange={handleVirtualKeyChange}
+              onSprintToggle={handleSprintToggle}
+              onJump={handleJump}
+              onEnterExitVehicle={handleEnterExitVehicle}
+              onDoorInteract={handleDoorInteract}
+              onHorn={handleHorn}
+            />
+          )}
         </>
       )}
 
