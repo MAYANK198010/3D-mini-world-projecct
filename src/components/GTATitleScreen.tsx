@@ -5,6 +5,7 @@
 
 import React, { useEffect } from 'react';
 import { Play, Monitor, Smartphone } from 'lucide-react';
+import { InstallGameButton } from './InstallGameButton';
 import { gameAudio } from '../audio/soundEngine';
 import { ControlMode } from '../types';
 
@@ -23,6 +24,7 @@ export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
 }) => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || (e.target instanceof Element && e.target.closest('button, input, a, textarea, select'))) return;
       if (e.code === 'Enter' || e.code === 'Space') {
         gameAudio.playMissionSuccess();
         onStartGame();
@@ -127,6 +129,8 @@ export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
             <Play className="w-4 h-4 fill-white" />
             <span>START GAME</span>
           </button>
+
+          <InstallGameButton />
 
           {!isMobile ? (
             <span className="text-xs text-slate-400 font-mono">
