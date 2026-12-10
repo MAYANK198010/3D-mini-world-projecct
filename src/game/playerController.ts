@@ -69,6 +69,11 @@ export class PlayerController {
   private footstepTimer: number = 0;
   private prevVehicleSpeed: number = 0;
   private brakeStopHoldTimer: number = 0;
+  private driftDirection: number = 0;
+  private driftDuration: number = 0;
+  private skidMarkAccum: number = 0;
+  private prevVehicleGear: string = '1';
+  private wasBoostActive: boolean = false;
   private clockMinutes: number = 720; // 12:00 PM start
 
   // Input & Camera Control States
@@ -443,8 +448,8 @@ export class PlayerController {
   }
 
   public triggerHorn() {
-    if (this.inVehicle) {
-      gameAudio.playHorn();
+    if (this.inVehicle && this.activeVehicle) {
+      gameAudio.playHorn(this.activeVehicle.type);
     }
   }
 
@@ -540,9 +545,9 @@ export class PlayerController {
         this.cycleCameraMode();
       }
 
-      // Car Horn (H)
-      if (e.code === 'KeyH' && this.inVehicle) {
-        gameAudio.playHorn();
+      // Car / Bike / Boat Horn (H)
+      if (e.code === 'KeyH' && this.inVehicle && this.activeVehicle) {
+        gameAudio.playHorn(this.activeVehicle.type);
       }
 
       // Radio Station Switch (R)
@@ -1363,13 +1368,8 @@ export class PlayerController {
       : (isSteeringActive ? 5.4 : 11.0);
     v.steerAngle = THREE.MathUtils.damp(v.steerAngle ?? 0, targetSteerAngle, steerLambda, delta);
 
-    // Articulate front steering pivots or bike fork
-    if (v.frontLeftSteerPivot) v.frontLeftSteerPivot.rotation.y = v.steerAngle;
-    if (v.frontRightSteerPivot) v.frontRightSteerPivot.rotation.y = v.steerAngle;
-    if (v.forkPivot) v.forkPivot.rotation.y = v.steerAngle * 0.72;
-
     // 2. Progressive Torque Acceleration, M-Sport / Superbike Boost, Clean Stop-Before-Reverse & Coasting
-    const boostActive = boostKey;
+    const boostActive = Boolean(boostKey);
     const effectiveMaxSpeed = boostActive ? v.maxSpeed * (isBike ? 1.15 : 1.18) : v.maxSpeed;
     // Modulate low-speed launch torque so city cruising & bike control are silky smooth (never jerky), while full pulls roar!
     const launchSmoothness = isBoat ? 1.0 : THREE.MathUtils.lerp(0.52, 1.0, Math.min(1.0, Math.abs(v.speed) / 18.0));
@@ -1403,58 +1403,88 @@ export class PlayerController {
       if (Math.abs(v.speed) < 0.08) v.speed = 0;
     }
 
-    // Handbrake / Controlled Power-Slide Drift
-    if (handbrake && Math.abs(v.speed) > 4) {
-      // Preserve cornering speed while steering into a drift; brake gently if going straight
-      const driftDrag = isSteeringActive ? 1.35 : (isBoat ? 3.2 : 3.6);
-      v.speed = THREE.MathUtils.damp(v.speed, 0, driftDrag, delta);
-    }
-
-    // 3. Controllable Drift Slip & Tire Smoke (Only activates on intentional DRIFT or extreme high-speed full-lock)
+    // 3. Silky-Smooth True Lateral Drift Physics, Slip Angle, Counter-Steer & Drift Exit Boost
+    let driftExitPop = false;
     if (!isBoat) {
-      const intentionalDrift = Boolean(handbrake && Math.abs(v.speed) > 5.5);
-      const highSpeedSlide = Math.abs(v.steerAngle) > maxLock * 0.90 && speedKmh > 135;
+      const forwardSpeed = Math.max(0, v.speed);
+      const intentionalDrift = Boolean(handbrake && forwardSpeed > 5.5);
+      const highSpeedSlide = Math.abs(v.steerAngle) > maxLock * 0.88 && speedKmh > 130 && effectiveThrottle > 0;
       const isDriftingNow = intentionalDrift || highSpeedSlide;
-      v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, isDriftingNow ? 1.0 : 0.0, isDriftingNow ? 6.5 : 5.5, delta);
 
-      if (v.driftSlip > 0.32) {
-        this.stats.isDrifting = true;
-        gameAudio.playTireSkid();
-
-        // Emit dynamic billowing tire smoke puffs behind rear tires
-        if (this.particleSystem) {
-          const sinH = Math.sin(v.heading);
-          const cosH = Math.cos(v.heading);
-          if (isBike) {
-            const rearX = v.position.x - sinH * 0.8;
-            const rearZ = v.position.z - cosH * 0.8;
-            this.particleSystem.emitTireSmoke(rearX, v.position.y + 0.1, rearZ, 1);
-          } else {
-            const leftRearX = v.position.x - cosH * 1.05 - sinH * 1.3;
-            const leftRearZ = v.position.z + sinH * 1.05 - cosH * 1.3;
-            const rightRearX = v.position.x + cosH * 1.05 - sinH * 1.3;
-            const rightRearZ = v.position.z - sinH * 1.05 - cosH * 1.3;
-            this.particleSystem.emitTireSmoke(leftRearX, v.position.y + 0.1, leftRearZ, 1);
-            this.particleSystem.emitTireSmoke(rightRearX, v.position.y + 0.1, rightRearZ, 1);
-          }
+      if (isDriftingNow) {
+        // Lock or smoothly blend drift direction from steering input (keeps powerslide alive even while feathering!)
+        if (Math.abs(steerInput) > 0.08) {
+          this.driftDirection = THREE.MathUtils.damp(this.driftDirection, Math.sign(steerInput), 7.5, delta);
+        } else if (Math.abs(this.driftDirection) < 0.15) {
+          this.driftDirection = Math.sign(v.steerAngle || 0);
         }
+
+        // Preserve smooth powerslide momentum (works effortlessly both with GAS+DRIFT on PC and one-thumb DRIFT on mobile!)
+        const hasSlideDir = Math.abs(this.driftDirection) > 0.18;
+        if (handbrake) {
+          const driftDrag = hasSlideDir ? (effectiveThrottle ? 0.35 : 0.72) : 3.0;
+          const driftFloorSpeed = hasSlideDir ? Math.max(11, v.speed * (effectiveThrottle ? 0.94 : 0.86)) : 0;
+          v.speed = THREE.MathUtils.damp(v.speed, driftFloorSpeed, driftDrag, delta);
+        }
+
+        // Compute graceful target tail-out slip angle (~29° max for cars, ~18° for superbikes)
+        const speedSlipScale = THREE.MathUtils.clamp((forwardSpeed - 5.0) / 22.0, 0.28, 1.0);
+        const maxSlipRad = isBike ? 0.31 : 0.50;
+        const steerBoost = 0.72 + Math.abs(steerInput) * 0.28;
+        const targetSlipAngle = this.driftDirection * maxSlipRad * speedSlipScale * steerBoost;
+
+        v.slipAngle = THREE.MathUtils.damp(v.slipAngle ?? 0, targetSlipAngle, 4.8, delta);
+        v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, hasSlideDir ? 1.0 : 0.45, 5.5, delta);
+        this.driftDuration += delta;
       } else {
-        this.stats.isDrifting = false;
+        // Crisp drift-exit traction surge + exhaust backfire when cleanly snapping out of a sustained drift!
+        if (this.driftDuration > 0.45 && v.speed > 9) {
+          if (effectiveThrottle) {
+            v.speed = Math.min(effectiveMaxSpeed, v.speed + (isBike ? 2.6 : 3.2));
+          }
+          driftExitPop = true;
+        }
+        this.driftDuration = 0;
+        this.driftDirection = THREE.MathUtils.damp(this.driftDirection, 0, 5.5, delta);
+        v.slipAngle = THREE.MathUtils.damp(v.slipAngle ?? 0, 0, 5.0, delta);
+        v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, 0, 4.8, delta);
+        if (Math.abs(v.slipAngle) < 0.002) v.slipAngle = 0;
       }
+
+      const activeSlipIntensity = Math.min(
+        1.0,
+        Math.max(v.driftSlip ?? 0, Math.abs(v.slipAngle ?? 0) / (isBike ? 0.26 : 0.42))
+      );
+      this.stats.isDrifting = activeSlipIntensity > 0.26 && forwardSpeed > 5.0;
+      // Continuous realistic tire screech synced smoothly to slip angle & speed
+      gameAudio.updateTireDriftSound(activeSlipIntensity, speedKmh, isBike);
     } else {
+      v.slipAngle = 0;
+      v.driftSlip = 0;
+      this.driftDirection = 0;
+      this.driftDuration = 0;
       this.stats.isDrifting = false;
+      gameAudio.updateTireDriftSound(0, 0, false);
     }
 
-    // Smooth non-linear yaw heading steering (silky micro-taps + crisp full-lock cornering)
+    // Articulate front wheels / bike fork with authentic automatic drift counter-steer!
+    const counterSteerOffset = !isBoat ? -(v.slipAngle ?? 0) * (isBike ? 0.65 : 0.92) : 0;
+    const visualFrontSteer = THREE.MathUtils.clamp(v.steerAngle + counterSteerOffset, -0.62, 0.62);
+    if (v.frontLeftSteerPivot) v.frontLeftSteerPivot.rotation.y = visualFrontSteer;
+    if (v.frontRightSteerPivot) v.frontRightSteerPivot.rotation.y = visualFrontSteer;
+    if (v.forkPivot) v.forkPivot.rotation.y = visualFrontSteer * 0.72;
+
+    // Smooth non-linear yaw heading steering (silky micro-taps + sweeping controllable drift arcs)
     if (Math.abs(v.speed) > 0.12) {
       const lowSpeedRamp = Math.min(1.0, Math.abs(v.speed) / 2.8);
       const turnMultiplier = v.speed >= 0 ? 1 : -1;
       const steerNorm = THREE.MathUtils.clamp((v.steerAngle ?? 0) / Math.max(0.01, maxLock), -1, 1);
       const curvedSteer = Math.sign(steerNorm) * Math.pow(Math.abs(steerNorm), 1.2) * maxLock;
+      const slipBias = !isBoat ? (v.slipAngle ?? 0) * 0.42 : 0;
       const turnEffect = isBoat
         ? (speedRatio * 0.65 + 0.42)
-        : (1.0 + (v.driftSlip ?? 0) * 0.36) * (0.68 + speedRatio * 0.36);
-      v.heading += curvedSteer * v.turnSpeed * turnEffect * lowSpeedRamp * turnMultiplier * delta;
+        : (1.0 + (v.driftSlip ?? 0) * 0.28) * (0.68 + speedRatio * 0.34);
+      v.heading += (curvedSteer * v.turnSpeed * turnEffect + slipBias) * lowSpeedRamp * turnMultiplier * delta;
     }
 
     // 4. Transmission & Engine RPM Simulation
@@ -1585,36 +1615,55 @@ export class PlayerController {
         this.particleSystem.emitBoatWake(wakeX, waveH, wakeZ, Math.round(2 + speedRatio * 4));
       }
     } else if (isBike) {
-      // Kawasaki Ninja Superbike Inward Cornering Lean (correctly leans INTO the turn, up to ~32 degrees)
-      const targetLean = -(v.steerAngle / Math.max(0.01, maxLock)) * Math.min(1.0, Math.abs(v.speed) / 10.0) * 0.56;
-      v.leanAngle = THREE.MathUtils.damp(v.leanAngle ?? 0, targetLean, 10.0, delta);
+      // Kawasaki Ninja Superbike Inward Cornering Lean + Aggressive Powerslide Tail-Out Angle!
+      const slipLeanBoost = -(v.slipAngle ?? 0) * 0.72;
+      const targetLean = THREE.MathUtils.clamp(
+        -(v.steerAngle / Math.max(0.01, maxLock)) * Math.min(1.0, Math.abs(v.speed) / 10.0) * 0.56 + slipLeanBoost,
+        -0.72,
+        0.72
+      );
+      v.leanAngle = THREE.MathUtils.damp(v.leanAngle ?? 0, targetLean, 9.5, delta);
+      v.bodyGroup.rotation.order = 'YXZ';
+      v.bodyGroup.rotation.y = v.slipAngle ?? 0;
       v.bodyGroup.rotation.z = v.leanAngle;
 
       // Wheelie Mechanics (lifts front wheel smoothly on WHEEL/Shift boost or hard low-speed launch)
       const wheelieTarget =
-        boostActive && v.speed > 1.5 && v.speed < 42
+        boostActive && v.speed > 1.5 && v.speed < 42 && (v.driftSlip ?? 0) < 0.25
           ? 0.38
-          : effectiveThrottle && v.speed > 1.0 && v.speed < 10
+          : effectiveThrottle && v.speed > 1.0 && v.speed < 10 && (v.driftSlip ?? 0) < 0.25
           ? 0.16
           : 0;
       v.wheelieAngle = THREE.MathUtils.damp(v.wheelieAngle ?? 0, wheelieTarget, 6.5, delta);
       v.bodyGroup.rotation.x = -v.wheelieAngle;
     } else {
-      // Car Suspension (Realistic Dive/Squat Pitch & Outward Centrifugal Body Roll)
-      const pitchTarget = THREE.MathUtils.clamp(-accelCurrent * 0.0035, -0.10, 0.08);
+      // Car Suspension (Dive/Squat Pitch, Outward Centrifugal Roll, Drift Tail-Out Yaw & Tire Vibration)
+      const driftSquat = (v.driftSlip ?? 0) * -0.025;
+      const pitchTarget = THREE.MathUtils.clamp(-accelCurrent * 0.0035 + driftSquat, -0.11, 0.085);
       v.suspensionPitch = THREE.MathUtils.damp(v.suspensionPitch ?? 0, pitchTarget, 10.0, delta);
-      const rollTarget = Math.sin(v.steerAngle) * (Math.abs(v.speed) / v.maxSpeed) * 0.12;
-      v.suspensionRoll = THREE.MathUtils.damp(v.suspensionRoll ?? 0, rollTarget, 9.0, delta);
+      // Pronounced weight-transfer roll during sideways drifts
+      const driftRoll = (v.slipAngle ?? 0) * 0.24;
+      const rollTarget = THREE.MathUtils.clamp(
+        Math.sin(v.steerAngle) * (Math.abs(v.speed) / v.maxSpeed) * 0.12 + driftRoll,
+        -0.19,
+        0.19
+      );
+      v.suspensionRoll = THREE.MathUtils.damp(v.suspensionRoll ?? 0, rollTarget, 8.5, delta);
+      const driftRipple = (v.driftSlip ?? 0) > 0.25 ? Math.sin(performance.now() * 0.045) * 0.012 * (v.driftSlip ?? 0) : 0;
 
       if (v.bodyGroup) {
-        v.bodyGroup.rotation.x = v.suspensionPitch;
+        v.bodyGroup.rotation.order = 'YXZ';
+        v.bodyGroup.rotation.y = v.slipAngle ?? 0;
+        v.bodyGroup.rotation.x = v.suspensionPitch + driftRipple;
         v.bodyGroup.rotation.z = v.suspensionRoll;
       }
     }
 
-    // 6. Kinematic Position Integration
-    const forwardVx = Math.sin(v.heading) * v.speed;
-    const forwardVz = Math.cos(v.heading) * v.speed;
+    // 6. Kinematic Position Integration (True Lateral Velocity Drift Arc!)
+    // Travel vector lags slightly behind nose heading during a drift so the vehicle genuinely slides sideways!
+    const moveHeading = !isBoat ? v.heading - (v.slipAngle ?? 0) * 0.52 : v.heading;
+    const forwardVx = Math.sin(moveHeading) * v.speed;
+    const forwardVz = Math.cos(moveHeading) * v.speed;
 
     const candX = v.position.x + forwardVx * delta;
     const candZ = v.position.z + forwardVz * delta;
@@ -1769,26 +1818,155 @@ export class PlayerController {
     v.group.rotation.order = 'YXZ';
     v.group.rotation.set(v.terrainPitch, v.heading, v.terrainRoll);
 
-    // Keep bike rider aligned with bike pitch & roll during mountain climbs/descents
+    // Keep bike rider seamlessly aligned with bike powerslide slip angle, pitch & inward lean
     if (isBike) {
       this.characterGroup.position.set(v.position.x, v.position.y + 0.05, v.position.z);
       this.characterGroup.rotation.order = 'YXZ';
       this.characterGroup.rotation.set(
         v.terrainPitch + v.bodyGroup.rotation.x,
-        v.heading,
+        v.heading + (v.slipAngle ?? 0),
         v.terrainRoll + v.bodyGroup.rotation.z
       );
     }
 
-    // Spin wheels according to true linear velocity
+    // Spin wheels according to true linear velocity (extra rear spin during powerslides!)
+    const wheelSpinFactor = 2.5 * (1 + (v.driftSlip ?? 0) * 0.55);
     v.wheels.forEach(wheel => {
-      wheel.rotation.x += v.speed * delta * 2.5;
+      wheel.rotation.x += v.speed * delta * wheelSpinFactor;
     });
 
+    // 8. Rich Drift Visual FX: Asphalt Tire Skid Marks, Billowing Directional Smoke, Drift Sparks & Exhaust Flames
+    if (this.particleSystem) {
+      const visualYaw = v.heading + (v.slipAngle ?? 0);
+      const sinV = Math.sin(visualYaw);
+      const cosV = Math.cos(visualYaw);
+      const sinMove = Math.sin(moveHeading);
+      const cosMove = Math.cos(moveHeading);
+      const activeSlip = Math.min(
+        1.0,
+        Math.max(v.driftSlip ?? 0, Math.abs(v.slipAngle ?? 0) / (isBike ? 0.26 : 0.42))
+      );
+
+      if (activeSlip > 0.22 && Math.abs(v.speed) > 4.5) {
+        // Compute directional smoke drift velocity flowing smoothly outward behind rear fenders
+        const outSign = Math.sign(v.slipAngle || this.driftDirection || 1);
+        const smokeVx = -sinMove * Math.min(8, Math.abs(v.speed) * 0.22) - cosV * outSign * 1.9;
+        const smokeVz = -cosMove * Math.min(8, Math.abs(v.speed) * 0.22) + sinV * outSign * 1.9;
+
+        this.skidMarkAccum += Math.abs(v.speed) * delta;
+        const stampSkid = this.skidMarkAccum >= 0.42;
+        if (stampSkid) this.skidMarkAccum = 0;
+
+        if (isBike) {
+          const rearX = v.position.x - sinV * 0.85;
+          const rearZ = v.position.z - cosV * 0.85;
+          const rearY = this.sampleGroundHeight(rearX, rearZ);
+          this.particleSystem.emitTireSmoke(rearX, rearY, rearZ, activeSlip > 0.6 ? 2 : 1, smokeVx, smokeVz, activeSlip * 0.9);
+          if (stampSkid) {
+            this.particleSystem.emitSkidMark(rearX, rearY, rearZ, moveHeading, 0.72, 0.20, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
+          }
+        } else {
+          const rearDist = 1.38;
+          const trackHalf = 0.92;
+          const leftRearX = v.position.x - sinV * rearDist + cosV * trackHalf;
+          const leftRearZ = v.position.z - cosV * rearDist - sinV * trackHalf;
+          const rightRearX = v.position.x - sinV * rearDist - cosV * trackHalf;
+          const rightRearZ = v.position.z - cosV * rearDist + sinV * trackHalf;
+          const leftY = this.sampleGroundHeight(leftRearX, leftRearZ);
+          const rightY = this.sampleGroundHeight(rightRearX, rightRearZ);
+
+          const puffsPerWheel = activeSlip > 0.65 ? 2 : 1;
+          this.particleSystem.emitTireSmoke(leftRearX, leftY, leftRearZ, puffsPerWheel, smokeVx, smokeVz, activeSlip);
+          this.particleSystem.emitTireSmoke(rightRearX, rightY, rightRearZ, puffsPerWheel, smokeVx, smokeVz, activeSlip);
+
+          if (stampSkid) {
+            const markLen = Math.min(1.4, Math.max(0.55, Math.abs(v.speed) * 0.045));
+            this.particleSystem.emitSkidMark(leftRearX, leftY, leftRearZ, moveHeading, markLen, 0.28, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
+            this.particleSystem.emitSkidMark(rightRearX, rightY, rightRearZ, moveHeading, markLen, 0.28, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
+          }
+
+          // Subtle hot sparks kicking off asphalt on deep high-speed powerslides
+          if (activeSlip > 0.78 && speedKmh > 95 && Math.random() < delta * 14) {
+            const sparkX = outSign > 0 ? rightRearX : leftRearX;
+            const sparkZ = outSign > 0 ? rightRearZ : leftRearZ;
+            this.particleSystem.emitCollisionSparks(sparkX, Math.min(leftY, rightY), sparkZ, 2);
+          }
+        }
+      }
+
+      // Exhaust Backfire Pops & Flames on Gear Upshift, Boost Ignition, or Drift Exit Surge!
+      const numericPrevGear = parseInt(this.prevVehicleGear, 10);
+      const numericCurrGear = parseInt(v.gear, 10);
+      const upshifted =
+        !Number.isNaN(numericPrevGear) &&
+        !Number.isNaN(numericCurrGear) &&
+        numericCurrGear > numericPrevGear &&
+        effectiveThrottle > 0;
+      const boostJustEngaged = boostActive && !this.wasBoostActive && v.speed > 4;
+
+      if ((upshifted || boostJustEngaged || driftExitPop) && v.type !== 'rover') {
+        gameAudio.playExhaustPop(v.type, boostJustEngaged || driftExitPop ? 1.1 : 0.85);
+        const exhaustDist = isBike ? 1.05 : 2.25;
+        const exhaustY = v.position.y + (isBike ? 0.55 : 0.34);
+        if (isBike) {
+          this.particleSystem.emitExhaustFlame(
+            v.position.x - sinV * exhaustDist,
+            exhaustY,
+            v.position.z - cosV * exhaustDist,
+            -sinV,
+            -cosV,
+            boostActive
+          );
+        } else {
+          // Twin/Quad M-Sport Exhaust Tips
+          const leftExX = v.position.x - sinV * exhaustDist + cosV * 0.58;
+          const leftExZ = v.position.z - cosV * exhaustDist - sinV * 0.58;
+          const rightExX = v.position.x - sinV * exhaustDist - cosV * 0.58;
+          const rightExZ = v.position.z - cosV * exhaustDist + sinV * 0.58;
+          this.particleSystem.emitExhaustFlame(leftExX, exhaustY, leftExZ, -sinV, -cosV, boostActive);
+          this.particleSystem.emitExhaustFlame(rightExX, exhaustY, rightExZ, -sinV, -cosV, boostActive);
+        }
+      } else if (boostActive && v.type !== 'rover' && Math.random() < delta * 24) {
+        // Continuous blue-orange turbo/nitro flame flicker while holding BOOST
+        const exhaustDist = isBike ? 1.05 : 2.25;
+        const exhaustY = v.position.y + (isBike ? 0.55 : 0.34);
+        if (isBike) {
+          this.particleSystem.emitExhaustFlame(
+            v.position.x - sinV * exhaustDist,
+            exhaustY,
+            v.position.z - cosV * exhaustDist,
+            -sinV,
+            -cosV,
+            true
+          );
+        } else {
+          const side = Math.random() > 0.5 ? 0.58 : -0.58;
+          this.particleSystem.emitExhaustFlame(
+            v.position.x - sinV * exhaustDist + cosV * side,
+            exhaustY,
+            v.position.z - cosV * exhaustDist - sinV * side,
+            -sinV,
+            -cosV,
+            true
+          );
+        }
+      }
+    }
+
+    this.prevVehicleGear = v.gear;
+    this.wasBoostActive = boostActive;
     this.prevVehicleSpeed = v.speed;
     this.playerPosition.copy(v.position);
     this.stats.speedKmh = speedKmh;
-    gameAudio.updateVehicleEngine(this.stats.speedKmh, true, v.gear, v.rpm, v.type, Boolean(throttle || brake || boostActive));
+    gameAudio.updateVehicleEngine(
+      this.stats.speedKmh,
+      true,
+      v.gear,
+      v.rpm,
+      v.type,
+      Boolean(effectiveThrottle || brake),
+      boostActive
+    );
   }
 
   // --- Solid Wall Collision Resolution with Sliding Normals & 3D Height Check ---
@@ -1891,14 +2069,23 @@ export class PlayerController {
             this.activeVehicle.position.z + sinH * sideOffset
           );
         }
+        this.activeVehicle.slipAngle = 0;
+        this.activeVehicle.driftSlip = 0;
+        if (this.activeVehicle.bodyGroup) {
+          this.activeVehicle.bodyGroup.rotation.y = 0;
+        }
         this.characterGroup.position.copy(this.playerPosition);
       }
+      this.driftDirection = 0;
+      this.driftDuration = 0;
+      this.wasBoostActive = false;
       this.resetCharacterPose();
       this.inVehicle = false;
       this.activeVehicle = null;
       this.stats.inVehicle = false;
       this.stats.vehicleType = 'none';
-      // Immediately cut vehicle engine sound the instant player exits the vehicle
+      this.stats.isDrifting = false;
+      // Immediately cut vehicle engine & tire skid sound the instant player exits the vehicle
       gameAudio.stopVehicleEngine();
       gameAudio.playDoorSlam();
     } else {
@@ -2027,9 +2214,10 @@ export class PlayerController {
       this.manualLookTimer = Math.max(0, this.manualLookTimer - delta * decayRate);
     }
 
-    // Smooth auto-follow camera behind vehicle heading when driving/flying (pauses during manual free-look)
+    // Smooth auto-follow camera behind vehicle heading when driving/flying (swings slightly outward during drifts for dramatic hero framing!)
     if (this.inVehicle && this.activeVehicle && this.manualLookTimer <= 0) {
-      const targetYaw = this.activeVehicle.heading + Math.PI;
+      const driftCamSwing = (this.activeVehicle.slipAngle ?? 0) * 0.44;
+      const targetYaw = this.activeVehicle.heading - driftCamSwing + Math.PI;
       const yawDiff = Math.atan2(Math.sin(targetYaw - this.camYaw), Math.cos(targetYaw - this.camYaw));
       const speedNorm = Math.min(1.0, Math.abs(this.activeVehicle.speed) / Math.max(1, this.activeVehicle.maxSpeed));
       const alignRate =
@@ -2051,14 +2239,15 @@ export class PlayerController {
     const followDist = baseDist * modeDistMult * this.camZoomScale;
     const followHeight = baseHeight * modeHeightMult;
 
-    // Adaptive Base FOV (Preserves wide 72° vertical phone view & 60° mobile landscape view + subtle velocity rush!)
+    // Adaptive Base FOV (Preserves wide 70° vertical phone view & 58° mobile landscape view + velocity & drift rush!)
     const isPortraitView = this.camera.aspect < 1.0;
     const baseFov =
       this.controlMode === 'mobile'
         ? (isPortraitView ? 70 : 58)
         : (isPortraitView ? 66 : 55);
+    const driftFovBoost = this.inVehicle && this.activeVehicle ? Math.abs(this.activeVehicle.slipAngle ?? 0) * 8.5 : 0;
     const targetFov = this.inVehicle
-      ? baseFov + Math.min(16, (this.stats.speedKmh / 200) * 15)
+      ? baseFov + Math.min(16, (this.stats.speedKmh / 200) * 15) + driftFovBoost
       : (this.isSprinting ? baseFov + 5 : baseFov);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5.5, delta);

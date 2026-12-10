@@ -748,6 +748,7 @@ export class GTAScene {
     window.removeEventListener('orientationchange', this.onResize);
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.particleSystem.dispose();
     this.player.dispose();
     this.renderer.dispose();
   }
