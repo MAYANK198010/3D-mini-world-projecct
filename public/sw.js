@@ -1,4 +1,4 @@
-const CACHE = 'mini-world-v1';
+const CACHE = 'mini-world-v3';
 const scope = self.registration.scope;
 self.addEventListener('install', event => { event.waitUntil(self.skipWaiting()); });
 self.addEventListener('activate', event => { event.waitUntil((async () => { for (const key of await caches.keys()) if (key.startsWith('mini-world-') && key !== CACHE) await caches.delete(key); await self.clients.claim(); })()); });
