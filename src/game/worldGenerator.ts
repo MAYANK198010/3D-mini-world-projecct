@@ -9,10 +9,10 @@ import { MapBlip } from '../types';
 import {
   createRealisticAsphaltTexture,
   createSidewalkConcreteTexture,
-  createRealisticGrassTexture,
   createBuildingFacadeTexture
 } from '../utils/proceduralTextures';
 import { buildGrandRacingTrack, RaceTrackData } from './raceTrack';
+import { buildNPCWorkSystem } from './npcSystem';
 
 export interface InteractiveDoor {
   id: string;
@@ -51,6 +51,7 @@ export interface WorldProps {
   walkableSurfaces: WalkableSurface[];
   updateWaves?: (time: number, delta: number) => void;
   updateFish?: (time: number, delta: number) => void;
+  updateNPCs?: (time: number, delta: number, playerPos: THREE.Vector3) => void;
   updateSeaAtmosphere?: (
     sunDir: THREE.Vector3,
     sunColor: THREE.Color,
@@ -92,6 +93,7 @@ export interface DriveableVehicle {
   rpm: number;
   driftSlip: number;
   slipAngle: number;
+  spinAngle?: number;
   leanAngle?: number;
   wheelieAngle?: number;
   // Marine Yacht Components
@@ -457,7 +459,130 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
   const walkableSurfaces: WalkableSurface[] = [];
 
   // 1A. City, Marina & Mountain High-Detail Terrain Plane (560m x 560m centered near city)
-  const terrainGeo = new THREE.PlaneGeometry(560, 560, 110, 110);
+  const assetBase = `${import.meta.env.BASE_URL}assets/aistudio/`;
+  const textureLoader = new THREE.TextureLoader();
+
+  const loadPbrTexture = (
+    fileName: string,
+    isColor: boolean,
+    repeatX = 1,
+    repeatY = 1
+  ): THREE.Texture => {
+    const tex = textureLoader.load(`${assetBase}${fileName}`);
+    tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    tex.anisotropy = 8;
+    return tex;
+  };
+
+  // Uploaded pine_forest_at_sunset PBR Textures (Ground, Mossy Rock, Ponderosa Pine Bark/Normal/Foliage, Lush & Fine Grass)
+  const forestGroundTex = loadPbrTexture('ground_baseColor_18894f64.jpeg', true, 1, 1);
+  const forestRockTex = loadPbrTexture('rock_baseColor_552b2c50.jpeg', true, 1, 1);
+  const pineBarkColorTex = loadPbrTexture(
+    'FS_branches_ponderosa-bark-old_maple-bark-old_954a00_export_baseColor_e8a8e8b0.jpeg',
+    true,
+    1,
+    3
+  );
+  const pineBarkNormalTex = loadPbrTexture(
+    'FS_branches_ponderosa-bark-old_maple-bark-old_954a00_export_normal_1af15c08.jpeg',
+    false,
+    1,
+    3
+  );
+  const pineFoliageTex = loadPbrTexture(
+    'FS_leaves_ponderosa-foliage_maple-bark-old_954a00_export_baseColor_1571b0ff.png',
+    true,
+    1,
+    1
+  );
+  pineFoliageTex.wrapS = THREE.ClampToEdgeWrapping;
+  pineFoliageTex.wrapT = THREE.ClampToEdgeWrapping;
+
+  const lushGrassTex = loadPbrTexture('grass_lush_baseColor_27300cf2.png', true, 1, 1);
+  lushGrassTex.wrapS = THREE.ClampToEdgeWrapping;
+  lushGrassTex.wrapT = THREE.ClampToEdgeWrapping;
+
+  const fineGrassTex = loadPbrTexture('grass_fine_baseColor_0618798c.png', true, 1, 1);
+  fineGrassTex.wrapS = THREE.ClampToEdgeWrapping;
+  fineGrassTex.wrapT = THREE.ClampToEdgeWrapping;
+
+  // Tri-layer world-space PBR terrain shader: seamless pine_forest ground + steep cliff/ridge mossy rock + shoreline sand
+  const createForestTerrainMaterial = (cacheKey: string, groundTileScale: number, rockTileScale: number): THREE.MeshStandardMaterial => {
+    const mat = new THREE.MeshStandardMaterial({
+      map: forestGroundTex,
+      roughness: 0.88,
+      metalness: 0.03
+    });
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRockMap = { value: forestRockTex };
+      shader.uniforms.uGroundScale = { value: groundTileScale };
+      shader.uniforms.uRockScale = { value: rockTileScale };
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          varying vec3 vTerrainWorldPos;
+          varying vec3 vTerrainWorldNormal;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+          vec4 terrainWp = modelMatrix * vec4(transformed, 1.0);
+          vTerrainWorldPos = terrainWp.xyz;
+          vTerrainWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform sampler2D uRockMap;
+          uniform float uGroundScale;
+          uniform float uRockScale;
+          varying vec3 vTerrainWorldPos;
+          varying vec3 vTerrainWorldNormal;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+            vec2 wUvGround = vTerrainWorldPos.xz * uGroundScale;
+            vec2 wUvGroundMacro = vTerrainWorldPos.xz * (uGroundScale * 0.23) + vec2(0.37, 0.71);
+            vec2 wUvRock = vTerrainWorldPos.xz * uRockScale;
+
+            vec3 groundNear = texture2D(map, wUvGround).rgb;
+            vec3 groundMacro = texture2D(map, wUvGroundMacro).rgb;
+            vec3 groundCol = mix(groundNear, groundNear * (0.76 + 0.48 * groundMacro), 0.42);
+
+            // Subtle sunlit meadow variation across valleys
+            float meadowWave = 0.5 + 0.5 * sin(vTerrainWorldPos.x * 0.018) * cos(vTerrainWorldPos.z * 0.016);
+            groundCol *= mix(vec3(0.92, 0.96, 0.88), vec3(1.06, 1.03, 0.94), meadowWave);
+
+            vec3 rockCol = texture2D(uRockMap, wUvRock).rgb;
+            float slope = 1.0 - clamp(vTerrainWorldNormal.y, 0.0, 1.0);
+            float slopeBlend = smoothstep(0.08, 0.30, slope);
+            float ridgeBlend = smoothstep(10.5, 22.0, vTerrainWorldPos.y) * 0.72;
+            float rockMix = clamp(max(slopeBlend, ridgeBlend), 0.0, 1.0);
+
+            vec3 terrainRgb = mix(groundCol, rockCol, rockMix);
+
+            // Warm damp shoreline sand transition near water level
+            float beachMix = 1.0 - smoothstep(-0.35, 0.55, vTerrainWorldPos.y);
+            vec3 sandCol = vec3(0.66, 0.57, 0.42) * (0.85 + 0.25 * groundMacro.r);
+            terrainRgb = mix(terrainRgb, sandCol, beachMix * 0.78);
+
+            diffuseColor.rgb *= terrainRgb;
+          #endif`
+        );
+    };
+    return mat;
+  };
+
+  const terrainGeo = new THREE.PlaneGeometry(560, 560, 140, 140);
   terrainGeo.rotateX(-Math.PI / 2);
   const pos = terrainGeo.attributes.position;
 
@@ -470,16 +595,7 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
   }
   terrainGeo.computeVertexNormals();
 
-  const grassTexture = createRealisticGrassTexture();
-  grassTexture.repeat.set(60, 60);
-  grassTexture.wrapS = THREE.RepeatWrapping;
-  grassTexture.wrapT = THREE.RepeatWrapping;
-
-  const terrainMat = new THREE.MeshStandardMaterial({
-    map: grassTexture,
-    roughness: 0.84,
-    metalness: 0.04
-  });
+  const terrainMat = createForestTerrainMaterial('forest_terrain_city_v1', 0.095, 0.068);
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.position.set(10, 0, 5);
   terrainMesh.receiveShadow = true;
@@ -489,7 +605,7 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
   const extWidth = 6560;
   const extDepth = 5760;
   const extCenterX = 150 + extWidth * 0.5;
-  const extTerrainGeo = new THREE.PlaneGeometry(extWidth, extDepth, 140, 130);
+  const extTerrainGeo = new THREE.PlaneGeometry(extWidth, extDepth, 160, 140);
   extTerrainGeo.rotateX(-Math.PI / 2);
   const extPos = extTerrainGeo.attributes.position;
 
@@ -500,18 +616,7 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
   }
   extTerrainGeo.computeVertexNormals();
 
-  const parkGrassTex = grassTexture.clone();
-  parkGrassTex.repeat.set(320, 280);
-  parkGrassTex.wrapS = THREE.RepeatWrapping;
-  parkGrassTex.wrapT = THREE.RepeatWrapping;
-  parkGrassTex.needsUpdate = true;
-
-  const extTerrainMat = new THREE.MeshStandardMaterial({
-    map: parkGrassTex,
-    color: 0xb7e4b0,
-    roughness: 0.86,
-    metalness: 0.02
-  });
+  const extTerrainMat = createForestTerrainMaterial('forest_terrain_ext_v1', 0.062, 0.048);
   const extTerrainMesh = new THREE.Mesh(extTerrainGeo, extTerrainMat);
   extTerrainMesh.position.set(extCenterX, 0, 0);
   extTerrainMesh.receiveShadow = true;
@@ -2454,45 +2559,245 @@ function buildEnterableInfrastructureBuilding(
     new THREE.Vector3(90 + 2, 24 + 22, -50 + 2)
   ));
 
-  // 10. Clean Open Park Landscaping & Scenic Groves (Reduced Trees & Stones for Spacious Park Feel)
-  const pineTrunkGeo = new THREE.CylinderGeometry(0.28, 0.42, 7.5, 7);
-  const pineTrunkMat = new THREE.MeshStandardMaterial({ color: 0x3f2212, roughness: 0.92 });
-  const pineNeedleGeo = new THREE.ConeGeometry(3.2, 8.5, 7);
-  const pineNeedleMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.75 });
+  // 10. Upgraded Ponderosa Pine Forest, Mossy Granite Boulders & Wild Lush/Fine Grass Tufts (pine_forest_at_sunset PBR)
+  // Helper: Merge multiple oriented quad cards into ONE crisp BufferGeometry for single-draw-call InstancedMesh canopies & grass!
+  const buildMergedCardGeometry = (
+    cards: Array<{
+      width: number;
+      height: number;
+      pos: [number, number, number];
+      rot: [number, number, number];
+      upBiasNormal?: boolean;
+    }>
+  ): THREE.BufferGeometry => {
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const uvs: number[] = [];
+    const indices: number[] = [];
+    const dummy = new THREE.Object3D();
+    const v = new THREE.Vector3();
+    const n = new THREE.Vector3();
 
-  const oakTrunkGeo = new THREE.CylinderGeometry(0.42, 0.60, 8.2, 8);
-  const oakTrunkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.88 });
-  const oakCanopyGeo = new THREE.DodecahedronGeometry(4.0, 1);
-  const oakCanopyMat = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.68 });
+    const baseVerts: [number, number, number][] = [
+      [-0.5, 0, 0],
+      [0.5, 0, 0],
+      [0.5, 1, 0],
+      [-0.5, 1, 0],
+    ];
+    const baseUvs: [number, number][] = [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+    ];
 
-  const boulderGeo = new THREE.DodecahedronGeometry(2.0, 0);
-  const boulderMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88, metalness: 0.08 });
+    for (let c = 0; c < cards.length; c++) {
+      const card = cards[c];
+      dummy.position.set(card.pos[0], card.pos[1], card.pos[2]);
+      dummy.rotation.set(card.rot[0], card.rot[1], card.rot[2]);
+      dummy.updateMatrix();
+      const baseIdx = c * 4;
 
-  const shrubGeo = new THREE.ConeGeometry(1.1, 1.5, 6);
-  const shrubMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.8 });
+      for (let k = 0; k < 4; k++) {
+        v.set(baseVerts[k][0] * card.width, baseVerts[k][1] * card.height, 0).applyMatrix4(dummy.matrix);
+        positions.push(v.x, v.y, v.z);
 
-  // Park-like curated counts (drastically reduced clutter for clean open sightlines & 60 FPS)
-  const maxPines = 90;
+        if (card.upBiasNormal) {
+          n.set(0, 0.86, 0.5).normalize().applyEuler(dummy.rotation).normalize();
+          n.y = Math.max(0.55, Math.abs(n.y));
+          n.normalize();
+        } else {
+          n.set(0, 0.35, 1).normalize().applyEuler(dummy.rotation).normalize();
+        }
+        normals.push(n.x, n.y, n.z);
+        uvs.push(baseUvs[k][0], baseUvs[k][1]);
+      }
+
+      indices.push(baseIdx, baseIdx + 1, baseIdx + 2, baseIdx, baseIdx + 2, baseIdx + 3);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    geo.computeBoundingSphere();
+    return geo;
+  };
+
+  // Build rich multi-tiered Ponderosa Pine canopy from 18 layered needle-bough cards (full silhouette from ground & helicopter!)
+  const createPonderosaCanopyGeometry = (): THREE.BufferGeometry => {
+    const cards: Array<{
+      width: number;
+      height: number;
+      pos: [number, number, number];
+      rot: [number, number, number];
+      upBiasNormal?: boolean;
+    }> = [];
+
+    // 4 conical tiered branch whorls from lower crown (y=3.4) up to spire tip (y=11.8)
+    const tiers = [
+      { y: 3.3, radius: 1.45, width: 4.5, height: 3.1, count: 5, tilt: 0.42, phase: 0.0 },
+      { y: 5.5, radius: 1.12, width: 3.9, height: 2.9, count: 5, tilt: 0.36, phase: 0.62 },
+      { y: 7.6, radius: 0.78, width: 3.2, height: 2.7, count: 4, tilt: 0.30, phase: 0.35 },
+      { y: 9.4, radius: 0.35, width: 2.3, height: 2.5, count: 3, tilt: 0.22, phase: 0.95 },
+    ];
+
+    for (const tier of tiers) {
+      for (let i = 0; i < tier.count; i++) {
+        const ang = (i / tier.count) * Math.PI * 2 + tier.phase;
+        cards.push({
+          width: tier.width,
+          height: tier.height,
+          pos: [Math.sin(ang) * tier.radius, tier.y, Math.cos(ang) * tier.radius],
+          rot: [tier.tilt, ang, 0],
+          upBiasNormal: true,
+        });
+      }
+    }
+
+    // Two crossed central spire cards at crown peak so top-down & angled views stay lush and seamless
+    cards.push({ width: 2.2, height: 3.1, pos: [0, 9.8, 0], rot: [0, 0.25, 0], upBiasNormal: true });
+    cards.push({ width: 2.2, height: 3.1, pos: [0, 9.8, 0], rot: [0, 0.25 + Math.PI / 2, 0], upBiasNormal: true });
+
+    return buildMergedCardGeometry(cards);
+  };
+
+  // Build 3-plane crossed wild grass tuft geometry pivoted cleanly at ground y=0
+  const createGrassTuftGeometry = (width: number, height: number): THREE.BufferGeometry => {
+    return buildMergedCardGeometry([
+      { width, height, pos: [0, 0, 0], rot: [0.06, 0, 0], upBiasNormal: true },
+      { width, height: height * 0.94, pos: [0, 0, 0], rot: [0.08, Math.PI / 3, 0], upBiasNormal: true },
+      { width, height: height * 1.05, pos: [0, 0, 0], rot: [-0.07, (2 * Math.PI) / 3, 0], upBiasNormal: true },
+    ]);
+  };
+
+  // Tapered Ponderosa Pine trunk with organic root flare & bark normal mapping
+  const pineTrunkGeo = new THREE.CylinderGeometry(0.16, 0.50, 9.4, 9, 4);
+  const pineTrunkPos = pineTrunkGeo.attributes.position;
+  for (let i = 0; i < pineTrunkPos.count; i++) {
+    const py = pineTrunkPos.getY(i);
+    const px = pineTrunkPos.getX(i);
+    const pz = pineTrunkPos.getZ(i);
+    // Natural root flare near ground (py < -3.2) and gentle organic trunk bend
+    const flare = py < -3.0 ? 1.0 + ((-3.0 - py) / 1.7) * 0.32 : 1.0;
+    const bendX = Math.sin((py + 4.7) * 0.35) * 0.12;
+    pineTrunkPos.setXYZ(i, px * flare + bendX, py + 4.7, pz * flare);
+  }
+  pineTrunkGeo.computeVertexNormals();
+
+  const pineTrunkMat = new THREE.MeshStandardMaterial({
+    map: pineBarkColorTex,
+    normalMap: pineBarkNormalTex,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughness: 0.92,
+    metalness: 0.02,
+  });
+
+  const pineCanopyGeo = createPonderosaCanopyGeometry();
+  const pineCanopyMat = new THREE.MeshStandardMaterial({
+    map: pineFoliageTex,
+    alphaTest: 0.38,
+    side: THREE.DoubleSide,
+    roughness: 0.84,
+    metalness: 0.02,
+  });
+
+  // Upgraded Shade Oaks using realistic Ponderosa/Maple bark + rich clustered foliage
+  const oakTrunkGeo = new THREE.CylinderGeometry(0.32, 0.58, 7.6, 9, 3);
+  oakTrunkGeo.translate(0, 3.8, 0);
+  const oakTrunkMat = pineTrunkMat;
+
+  const oakCanopyGeo = buildMergedCardGeometry([
+    { width: 6.2, height: 5.0, pos: [0, 5.2, 0], rot: [0.14, 0, 0], upBiasNormal: true },
+    { width: 6.2, height: 5.0, pos: [0, 5.2, 0], rot: [0.14, Math.PI / 3, 0], upBiasNormal: true },
+    { width: 6.2, height: 5.0, pos: [0, 5.2, 0], rot: [0.14, (2 * Math.PI) / 3, 0], upBiasNormal: true },
+    { width: 5.4, height: 4.4, pos: [0, 6.8, 0], rot: [-0.25, Math.PI / 6, 0], upBiasNormal: true },
+    { width: 5.4, height: 4.4, pos: [0, 6.8, 0], rot: [-0.25, Math.PI / 6 + Math.PI / 2, 0], upBiasNormal: true },
+  ]);
+  const oakCanopyMat = new THREE.MeshStandardMaterial({
+    map: pineFoliageTex,
+    color: 0xd9f99d,
+    alphaTest: 0.36,
+    side: THREE.DoubleSide,
+    roughness: 0.82,
+    metalness: 0.02,
+  });
+
+  // Sculpted Mossy Granite Boulders with real rock_baseColor PBR texture & organic craggy displacement
+  const boulderGeo = new THREE.IcosahedronGeometry(2.0, 2);
+  const bPos = boulderGeo.attributes.position;
+  for (let i = 0; i < bPos.count; i++) {
+    const vx = bPos.getX(i);
+    const vy = bPos.getY(i);
+    const vz = bPos.getZ(i);
+    const crag = 0.84 + 0.24 * Math.sin(vx * 2.1 + vz * 1.7) * Math.cos(vy * 2.3 - vx * 1.1);
+    const flatBase = vy < -0.6 ? 0.72 : 1.0;
+    bPos.setXYZ(i, vx * crag, vy * crag * flatBase, vz * crag);
+  }
+  boulderGeo.computeVertexNormals();
+
+  const boulderRockTex = forestRockTex.clone();
+  boulderRockTex.repeat.set(2, 2);
+  boulderRockTex.needsUpdate = true;
+  const boulderMat = new THREE.MeshStandardMaterial({
+    map: boulderRockTex,
+    roughness: 0.90,
+    metalness: 0.05,
+  });
+
+  // Wild Lush & Fine Forest Grass Tuft Materials (using uploaded grass_lush & grass_fine PNGs)
+  const lushGrassGeo = createGrassTuftGeometry(1.75, 1.35);
+  const lushGrassMat = new THREE.MeshStandardMaterial({
+    map: lushGrassTex,
+    alphaTest: 0.35,
+    side: THREE.DoubleSide,
+    roughness: 0.85,
+    metalness: 0.0,
+  });
+
+  const fineGrassGeo = createGrassTuftGeometry(1.55, 1.50);
+  const fineGrassMat = new THREE.MeshStandardMaterial({
+    map: fineGrassTex,
+    alphaTest: 0.32,
+    side: THREE.DoubleSide,
+    roughness: 0.86,
+    metalness: 0.0,
+  });
+
+  // Curated open park counts (spacious sightlines, photorealistic pine forest feel & smooth 60 FPS)
+  const maxPines = 120;
   const pineTrunkMesh = new THREE.InstancedMesh(pineTrunkGeo, pineTrunkMat, maxPines);
-  const pineNeedleMesh = new THREE.InstancedMesh(pineNeedleGeo, pineNeedleMat, maxPines);
+  const pineCanopyMesh = new THREE.InstancedMesh(pineCanopyGeo, pineCanopyMat, maxPines);
+  pineTrunkMesh.castShadow = true;
+  pineTrunkMesh.receiveShadow = true;
+  pineCanopyMesh.castShadow = true;
   const pineDummy = new THREE.Object3D();
+  const foliageTint = new THREE.Color();
   let pineIdx = 0;
 
-  const maxOaks = 75;
+  const maxOaks = 65;
   const oakTrunkMesh = new THREE.InstancedMesh(oakTrunkGeo, oakTrunkMat, maxOaks);
   const oakCanopyMesh = new THREE.InstancedMesh(oakCanopyGeo, oakCanopyMat, maxOaks);
+  oakTrunkMesh.castShadow = true;
+  oakCanopyMesh.castShadow = true;
   const oakDummy = new THREE.Object3D();
   let oakIdx = 0;
 
-  const maxBoulders = 24;
+  const maxBoulders = 28;
   const boulderMesh = new THREE.InstancedMesh(boulderGeo, boulderMat, maxBoulders);
+  boulderMesh.castShadow = true;
+  boulderMesh.receiveShadow = true;
   const boulderDummy = new THREE.Object3D();
   let boulderIdx = 0;
 
-  const maxShrubs = 80;
-  const shrubMesh = new THREE.InstancedMesh(shrubGeo, shrubMat, maxShrubs);
-  const shrubDummy = new THREE.Object3D();
-  let shrubIdx = 0;
+  const maxLushGrass = 360;
+  const lushGrassMesh = new THREE.InstancedMesh(lushGrassGeo, lushGrassMat, maxLushGrass);
+  const maxFineGrass = 340;
+  const fineGrassMesh = new THREE.InstancedMesh(fineGrassGeo, fineGrassMat, maxFineGrass);
+  const grassDummy = new THREE.Object3D();
+  let lushGrassIdx = 0;
+  let fineGrassIdx = 0;
 
   // Helper to ensure park foliage stays strictly on dry park grass and clear of city, roads, mountain peak, and racing corridor
   function isValidFoliageLocation(x: number, z: number): boolean {
@@ -2512,132 +2817,136 @@ function buildEnterableInfrastructureBuilding(
     return true;
   }
 
-  // 1. Northern Park Grove (open spaced pines, z: -120 to -180)
-  for (let i = 0; i < 42; i++) {
-    const fx = -52 + Math.random() * 195;
-    const fz = -122 - Math.random() * 58;
-    if (!isValidFoliageLocation(fx, fz)) continue;
-    if (pineIdx >= maxPines) break;
-
+  const placePonderosaPine = (fx: number, fz: number, scale: number) => {
+    if (pineIdx >= maxPines) return;
     const fy = getTerrainElevation(fx, fz);
-    const scale = 0.85 + Math.random() * 0.45;
-    pineDummy.position.set(fx, fy + (7.5 * scale) / 2, fz);
-    pineDummy.scale.set(scale, scale, scale);
-    pineDummy.rotation.y = Math.random() * Math.PI * 2;
+    const yaw = Math.random() * Math.PI * 2;
+    const leanX = (Math.random() - 0.5) * 0.06;
+    const leanZ = (Math.random() - 0.5) * 0.06;
+    pineDummy.position.set(fx, fy - 0.15, fz);
+    pineDummy.scale.set(scale, scale * (0.95 + Math.random() * 0.22), scale);
+    pineDummy.rotation.set(leanX, yaw, leanZ);
     pineDummy.updateMatrix();
     pineTrunkMesh.setMatrixAt(pineIdx, pineDummy.matrix);
+    pineCanopyMesh.setMatrixAt(pineIdx, pineDummy.matrix);
 
-    pineDummy.position.set(fx, fy + 7.5 * scale + (8.5 * scale) / 2 - 2.0 * scale, fz);
-    pineDummy.updateMatrix();
-    pineNeedleMesh.setMatrixAt(pineIdx++, pineDummy.matrix);
+    // Subtle sunset-forest pine hue variation
+    foliageTint.setHSL(0.26 + Math.random() * 0.05, 0.28 + Math.random() * 0.12, 0.78 + Math.random() * 0.20);
+    pineCanopyMesh.setColorAt(pineIdx, foliageTint);
+    pineIdx++;
+  };
+
+  const placeParkOak = (fx: number, fz: number, scale: number) => {
+    if (oakIdx >= maxOaks) return;
+    const fy = getTerrainElevation(fx, fz);
+    oakDummy.position.set(fx, fy - 0.15, fz);
+    oakDummy.scale.set(scale, scale * (0.92 + Math.random() * 0.18), scale);
+    oakDummy.rotation.set((Math.random() - 0.5) * 0.05, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.05);
+    oakDummy.updateMatrix();
+    oakTrunkMesh.setMatrixAt(oakIdx, oakDummy.matrix);
+    oakCanopyMesh.setMatrixAt(oakIdx, oakDummy.matrix);
+
+    foliageTint.setHSL(0.24 + Math.random() * 0.06, 0.32 + Math.random() * 0.12, 0.76 + Math.random() * 0.22);
+    oakCanopyMesh.setColorAt(oakIdx, foliageTint);
+    oakIdx++;
+  };
+
+  // 1. Northern Ponderosa Pine Forest Grove (z: -118 to -182)
+  for (let i = 0; i < 54; i++) {
+    const fx = -52 + Math.random() * 205;
+    const fz = -120 - Math.random() * 62;
+    if (!isValidFoliageLocation(fx, fz)) continue;
+    placePonderosaPine(fx, fz, 0.90 + Math.random() * 0.55);
   }
 
-  // 2. Southern Park Lawn & Shade Oaks (z: 118 to 184)
-  for (let i = 0; i < 40; i++) {
+  // 2. Southern Park Lawn & Pine/Oak Groves (z: 118 to 184)
+  for (let i = 0; i < 42; i++) {
     const fx = -50 + Math.random() * 195;
     const fz = 120 + Math.random() * 62;
     if (!isValidFoliageLocation(fx, fz)) continue;
-
-    const fy = getTerrainElevation(fx, fz);
-    const scale = 0.85 + Math.random() * 0.45;
-    if (i % 2 === 0 && oakIdx < maxOaks) {
-      oakDummy.position.set(fx, fy + (8.2 * scale) / 2, fz);
-      oakDummy.scale.set(scale, scale, scale);
-      oakDummy.rotation.y = Math.random() * Math.PI * 2;
-      oakDummy.updateMatrix();
-      oakTrunkMesh.setMatrixAt(oakIdx, oakDummy.matrix);
-
-      oakDummy.position.set(fx, fy + 8.2 * scale + 2.3 * scale, fz);
-      oakDummy.updateMatrix();
-      oakCanopyMesh.setMatrixAt(oakIdx++, oakDummy.matrix);
-    } else if (pineIdx < maxPines) {
-      pineDummy.position.set(fx, fy + (7.5 * scale) / 2, fz);
-      pineDummy.scale.set(scale, scale, scale);
-      pineDummy.rotation.y = Math.random() * Math.PI * 2;
-      pineDummy.updateMatrix();
-      pineTrunkMesh.setMatrixAt(pineIdx, pineDummy.matrix);
-
-      pineDummy.position.set(fx, fy + 7.5 * scale + (8.5 * scale) / 2 - 2.0 * scale, fz);
-      pineDummy.updateMatrix();
-      pineNeedleMesh.setMatrixAt(pineIdx++, pineDummy.matrix);
+    const scale = 0.85 + Math.random() * 0.50;
+    if (i % 3 === 0 && oakIdx < maxOaks) {
+      placeParkOak(fx, fz, scale);
+    } else {
+      placePonderosaPine(fx, fz, scale);
     }
   }
 
-  // 3. Scenic Park Shade Trees along Eastern Parkland Meadows & Safehouse Grounds
-  for (let i = 0; i < 72; i++) {
-    const fx = 165 + (i % 6) * 240 + (Math.random() - 0.5) * 45;
-    const fz = -950 + Math.floor(i / 6) * 160 + (Math.random() - 0.5) * 35;
+  // 3. Scenic Ponderosa & Oak Parkland Groves across Eastern Valley Meadows
+  for (let i = 0; i < 84; i++) {
+    const fx = 165 + (i % 7) * 230 + (Math.random() - 0.5) * 55;
+    const fz = -980 + Math.floor(i / 7) * 165 + (Math.random() - 0.5) * 42;
     if (!isValidFoliageLocation(fx, fz)) continue;
-    const fy = getTerrainElevation(fx, fz);
-    const scale = 0.85 + Math.random() * 0.55;
-
-    if (i % 2 === 0 && oakIdx < maxOaks) {
-      oakDummy.position.set(fx, fy + (8.2 * scale) / 2, fz);
-      oakDummy.scale.set(scale, scale, scale);
-      oakDummy.rotation.y = Math.random() * Math.PI * 2;
-      oakDummy.updateMatrix();
-      oakTrunkMesh.setMatrixAt(oakIdx, oakDummy.matrix);
-
-      oakDummy.position.set(fx, fy + 8.2 * scale + 2.3 * scale, fz);
-      oakDummy.updateMatrix();
-      oakCanopyMesh.setMatrixAt(oakIdx++, oakDummy.matrix);
-    } else if (pineIdx < maxPines) {
-      pineDummy.position.set(fx, fy + (7.5 * scale) / 2, fz);
-      pineDummy.scale.set(scale, scale, scale);
-      pineDummy.rotation.y = Math.random() * Math.PI * 2;
-      pineDummy.updateMatrix();
-      pineTrunkMesh.setMatrixAt(pineIdx, pineDummy.matrix);
-
-      pineDummy.position.set(fx, fy + 7.5 * scale + (8.5 * scale) / 2 - 2.0 * scale, fz);
-      pineDummy.updateMatrix();
-      pineNeedleMesh.setMatrixAt(pineIdx++, pineDummy.matrix);
+    const scale = 0.90 + Math.random() * 0.65;
+    if (i % 3 === 0 && oakIdx < maxOaks) {
+      placeParkOak(fx, fz, scale);
+    } else {
+      placePonderosaPine(fx, fz, scale);
     }
   }
 
-  // 4. Sculptural Park Accent Stones (Sparse, tidy boulders — 85% reduction from old rocky wilderness)
+  // 4. Sculpted Mossy Granite Boulders (curated scenic park clusters)
   for (let i = 0; i < maxBoulders; i++) {
-    const bx = -45 + Math.random() * 220;
-    const bz = (i % 2 === 0 ? 1 : -1) * (125 + Math.random() * 55);
+    const bx = -45 + Math.random() * 260;
+    const bz = (i % 2 === 0 ? 1 : -1) * (122 + Math.random() * 58);
     if (!isValidFoliageLocation(bx, bz)) continue;
     if (boulderIdx >= maxBoulders) break;
 
     const by = getTerrainElevation(bx, bz);
-    const bScale = 0.65 + Math.random() * 0.75;
-    boulderDummy.position.set(bx, by + 0.9 * bScale, bz);
-    boulderDummy.scale.set(bScale * 1.1, bScale * 0.8, bScale);
-    boulderDummy.rotation.set(0.1, Math.random() * Math.PI * 2, 0.1);
+    const bScale = 0.65 + Math.random() * 0.85;
+    boulderDummy.position.set(bx, by + 0.65 * bScale, bz);
+    boulderDummy.scale.set(bScale * 1.18, bScale * 0.78, bScale * 1.05);
+    boulderDummy.rotation.set((Math.random() - 0.5) * 0.35, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.35);
     boulderDummy.updateMatrix();
     boulderMesh.setMatrixAt(boulderIdx++, boulderDummy.matrix);
   }
 
-  // 5. Neat Park Hedges & Shrubs
-  for (let i = 0; i < maxShrubs; i++) {
-    const sx = -50 + Math.random() * 280;
-    const sz = -175 + Math.random() * 355;
-    if (!isValidFoliageLocation(sx, sz)) continue;
-    if (shrubIdx >= maxShrubs) break;
+  // 5. Wild Lush & Fine Forest Grass Clusters (around Pine Groves, Safehouse Park Edge & Eastern Meadows)
+  for (let i = 0; i < maxLushGrass + maxFineGrass; i++) {
+    const inEastMeadow = i % 3 === 0;
+    const gx = inEastMeadow
+      ? 162 + Math.random() * 680
+      : -56 + Math.random() * 235;
+    const gz = inEastMeadow
+      ? -480 + Math.random() * 960
+      : -182 + Math.random() * 364;
+    if (!isValidFoliageLocation(gx, gz)) continue;
 
-    const sy = getTerrainElevation(sx, sz);
-    const sScale = 0.6 + Math.random() * 0.5;
-    shrubDummy.position.set(sx, sy + 0.7 * sScale, sz);
-    shrubDummy.scale.set(sScale, sScale, sScale);
-    shrubDummy.rotation.y = Math.random() * Math.PI * 2;
-    shrubDummy.updateMatrix();
-    shrubMesh.setMatrixAt(shrubIdx++, shrubDummy.matrix);
+    const gy = getTerrainElevation(gx, gz);
+    if (gy > 16.0) continue; // Keep rocky high mountain cliffs clean of meadow grass
+    const gScale = 0.75 + Math.random() * 0.75;
+    grassDummy.position.set(gx, gy - 0.04, gz);
+    grassDummy.scale.set(gScale, gScale * (0.85 + Math.random() * 0.45), gScale);
+    grassDummy.rotation.set(0, Math.random() * Math.PI * 2, 0);
+    grassDummy.updateMatrix();
+
+    if (i % 2 === 0 && lushGrassIdx < maxLushGrass) {
+      lushGrassMesh.setMatrixAt(lushGrassIdx, grassDummy.matrix);
+      foliageTint.setHSL(0.25 + Math.random() * 0.04, 0.25, 0.82 + Math.random() * 0.18);
+      lushGrassMesh.setColorAt(lushGrassIdx, foliageTint);
+      lushGrassIdx++;
+    } else if (fineGrassIdx < maxFineGrass) {
+      fineGrassMesh.setMatrixAt(fineGrassIdx, grassDummy.matrix);
+      foliageTint.setHSL(0.18 + Math.random() * 0.07, 0.28, 0.84 + Math.random() * 0.16);
+      fineGrassMesh.setColorAt(fineGrassIdx, foliageTint);
+      fineGrassIdx++;
+    }
   }
 
-  // Finalize Instanced Park Meshes
+  // Finalize Instanced Pine Forest, Boulders & Wild Grass Meshes
   pineTrunkMesh.count = pineIdx;
   pineTrunkMesh.instanceMatrix.needsUpdate = true;
-  pineNeedleMesh.count = pineIdx;
-  pineNeedleMesh.instanceMatrix.needsUpdate = true;
+  pineCanopyMesh.count = pineIdx;
+  pineCanopyMesh.instanceMatrix.needsUpdate = true;
+  if (pineCanopyMesh.instanceColor) pineCanopyMesh.instanceColor.needsUpdate = true;
   worldGroup.add(pineTrunkMesh);
-  worldGroup.add(pineNeedleMesh);
+  worldGroup.add(pineCanopyMesh);
 
   oakTrunkMesh.count = oakIdx;
   oakTrunkMesh.instanceMatrix.needsUpdate = true;
   oakCanopyMesh.count = oakIdx;
   oakCanopyMesh.instanceMatrix.needsUpdate = true;
+  if (oakCanopyMesh.instanceColor) oakCanopyMesh.instanceColor.needsUpdate = true;
   worldGroup.add(oakTrunkMesh);
   worldGroup.add(oakCanopyMesh);
 
@@ -2645,9 +2954,15 @@ function buildEnterableInfrastructureBuilding(
   boulderMesh.instanceMatrix.needsUpdate = true;
   worldGroup.add(boulderMesh);
 
-  shrubMesh.count = shrubIdx;
-  shrubMesh.instanceMatrix.needsUpdate = true;
-  worldGroup.add(shrubMesh);
+  lushGrassMesh.count = lushGrassIdx;
+  lushGrassMesh.instanceMatrix.needsUpdate = true;
+  if (lushGrassMesh.instanceColor) lushGrassMesh.instanceColor.needsUpdate = true;
+  worldGroup.add(lushGrassMesh);
+
+  fineGrassMesh.count = fineGrassIdx;
+  fineGrassMesh.instanceMatrix.needsUpdate = true;
+  if (fineGrassMesh.instanceColor) fineGrassMesh.instanceColor.needsUpdate = true;
+  worldGroup.add(fineGrassMesh);
 
   // 10B. Build the 100+ KM Grand Endurance Racing Track across the Extended Eastern Parkland!
   const raceTrack = buildGrandRacingTrack(worldGroup, getTerrainElevation, createRealisticAsphaltTexture());
@@ -2885,6 +3200,10 @@ function buildEnterableInfrastructureBuilding(
     }))
   ];
 
+  // 12B. Autonomous Living World NPC Work & Routine AI System (Walking, Running/Jogging, Sitting on Benches, Working & Greeting!)
+  const npcWorkSystem = buildNPCWorkSystem(worldGroup, colliders, getTerrainElevation);
+  const updateNPCs = npcWorkSystem.update;
+
   return {
     buildings,
     roads,
@@ -2895,6 +3214,7 @@ function buildEnterableInfrastructureBuilding(
     walkableSurfaces,
     updateWaves,
     updateFish,
+    updateNPCs,
     updateSeaAtmosphere,
     raceTrack
   };
@@ -3564,7 +3884,7 @@ function createKawasakiNinjaMesh(customName = 'Kawasaki Ninja S2R'): DriveableVe
   shock.rotation.x = 0.45;
   bodyGroup.add(shock);
 
-  // Rear Wheel (17-inch superbike tire, 200/55 section)
+  // Rear Wheel (17-inch superbike tire, 200/55 section) — rim & star spokes attached INSIDE rrWheel so they visibly spin!
   const rearWheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.22, 16);
   rearWheelGeo.rotateZ(Math.PI / 2);
   const rrWheel = new THREE.Mesh(rearWheelGeo, tireMat);
@@ -3572,10 +3892,13 @@ function createKawasakiNinjaMesh(customName = 'Kawasaki Ninja S2R'): DriveableVe
   rrWheel.castShadow = true;
   bodyGroup.add(rrWheel);
 
-  // Star-spoke green rim insert (exposed on the right side!)
-  const rrRim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.23, 10).rotateZ(Math.PI / 2), rimMat);
-  rrRim.position.copy(rrWheel.position);
-  bodyGroup.add(rrRim);
+  const rrRim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.23, 12).rotateZ(Math.PI / 2), rimMat);
+  rrWheel.add(rrRim);
+  for (let s = 0; s < 5; s++) {
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.44, 0.036), kawasakiGreen);
+    spoke.rotation.x = (s / 5) * Math.PI;
+    rrWheel.add(spoke);
+  }
   wheels.push(rrWheel);
 
   // 8. Steerable Front Fork Assembly (`forkPivot`) with Handlebars, Controls & Front Wheel
@@ -3627,22 +3950,27 @@ function createKawasakiNinjaMesh(customName = 'Kawasaki Ninja S2R'): DriveableVe
   dashScreen.rotation.x = -Math.PI / 4;
   forkPivot.add(dashScreen);
 
-  // Front Wheel
+  // Front Wheel — rim, star spokes & slotted brake discs attached INSIDE frWheel so everything rotates cleanly!
   const frontWheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.16, 16);
   frontWheelGeo.rotateZ(Math.PI / 2);
   const frWheel = new THREE.Mesh(frontWheelGeo, tireMat);
   frWheel.castShadow = true;
   forkPivot.add(frWheel);
 
-  const frRim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.17, 10).rotateZ(Math.PI / 2), rimMat);
-  forkPivot.add(frRim);
+  const frRim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.17, 12).rotateZ(Math.PI / 2), rimMat);
+  frWheel.add(frRim);
+  for (let s = 0; s < 5; s++) {
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.44, 0.032), kawasakiGreen);
+    spoke.rotation.x = (s / 5) * Math.PI;
+    frWheel.add(spoke);
+  }
   wheels.push(frWheel);
 
-  // Dual Slotted Front Brake Discs with Calipers
+  // Dual Slotted Front Brake Discs (spin with wheel) with fixed Gold Calipers (mounted to forkPivot)
   [-0.10, 0.10].forEach(dx => {
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.02, 14).rotateZ(Math.PI / 2), chromeMat);
     disc.position.set(dx, 0, 0);
-    forkPivot.add(disc);
+    frWheel.add(disc);
 
     const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.10), goldAnodizedMat);
     caliper.position.set(dx, 0.12, -0.05);

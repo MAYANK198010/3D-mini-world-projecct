@@ -7,6 +7,8 @@ export type GameMode = 'title' | 'playing' | 'map' | 'paused';
 
 export type ControlMode = 'pc' | 'mobile';
 
+export type CharacterSkinId = 'luffy' | 'maxim' | 'soldier' | 'classic';
+
 export interface DeviceEnvironment {
   detectedPlatform: ControlMode;
   isTouchDevice: boolean;
@@ -25,6 +27,7 @@ export interface PlayerStats {
   speedKmh: number;
   inVehicle: boolean;
   vehicleType: 'car' | 'rover' | 'bike' | 'boat' | 'helicopter' | 'none';
+  activeCharacter?: CharacterSkinId;
   nearDoorPrompt?: string | null;
   nearVehiclePrompt?: string | null;
   cameraModeName?: string;
@@ -32,6 +35,7 @@ export interface PlayerStats {
   rpm?: number;
   clockTime?: string;
   isDrifting?: boolean;
+  driftLabel?: string;
   // Helicopter Flight Telemetry
   altitudeMeters?: number;
   rotorRpm?: number;

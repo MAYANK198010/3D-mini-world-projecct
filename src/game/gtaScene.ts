@@ -592,6 +592,7 @@ export class GTAScene {
         }
       } else if (this.gameMode === 'title') {
         // Atmospheric live-world cinematic camera pan over Safehouse, BMW M5 & Ocean
+        this.player.updateIdleAvatar(delta);
         this.titleCamAngle += delta * 0.14;
         const camX = 14 + Math.cos(this.titleCamAngle) * 32;
         const camZ = 66 + Math.sin(this.titleCamAngle) * 32;
@@ -599,10 +600,11 @@ export class GTAScene {
         this.camera.lookAt(14, 3.5, 62);
       }
 
-      // Update dynamic GPU ocean waves & swimming fish
+      // Update dynamic GPU ocean waves, swimming fish & living world 3D characters
       const elapsedTime = this.clock.getElapsedTime();
       this.world.updateWaves?.(elapsedTime, delta);
       this.world.updateFish?.(elapsedTime, delta);
+      this.world.updateNPCs?.(elapsedTime, delta, this.player.playerPosition);
 
       // Update realistic diurnal sky, stars, fog, sea reflections & vehicle headlight
       this.updateAtmosphere(delta, elapsedTime);

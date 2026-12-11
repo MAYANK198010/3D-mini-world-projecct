@@ -4,16 +4,19 @@
  */
 
 import React, { useEffect } from 'react';
-import { Play, Monitor, Smartphone } from 'lucide-react';
+import { Play, Monitor, Smartphone, User } from 'lucide-react';
 import { InstallGameButton } from './InstallGameButton';
 import { gameAudio } from '../audio/soundEngine';
-import { ControlMode } from '../types';
+import { ControlMode, CharacterSkinId } from '../types';
+import { CHARACTER_ROSTER } from '../game/characterAssets';
 
 interface GTATitleScreenProps {
   onStartGame: () => void;
   controlMode: ControlMode;
   detectedPlatform: ControlMode;
   onChangeControlMode: (mode: ControlMode) => void;
+  activeCharacter: CharacterSkinId;
+  onSelectCharacter: (skin: CharacterSkinId) => void;
 }
 
 export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
@@ -21,6 +24,8 @@ export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
   controlMode,
   detectedPlatform,
   onChangeControlMode,
+  activeCharacter,
+  onSelectCharacter,
 }) => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -115,6 +120,45 @@ export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
         <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-md drop-shadow">
           Drive the 2025 BMW M5 and Ninja S2R across the 116 km eastern racing circuit, climb Mount Chiliad, or launch the helicopter and superyacht from your coastal estate.
         </p>
+
+        {/* Playable 3D Hero Character Selector */}
+        <div className="space-y-1.5 pt-0.5">
+          <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400">
+            <User className="w-3 h-3 text-amber-400" />
+            <span>Select Hero</span>
+            <span className="text-slate-500">·</span>
+            <span className="text-slate-200">
+              {CHARACTER_ROSTER.find((c) => c.id === activeCharacter)?.role}
+            </span>
+          </div>
+          <div
+            role="group"
+            aria-label="Select Playable Character"
+            className="inline-flex flex-wrap items-center gap-1 p-1 rounded-xl bg-slate-900/90 border border-slate-700/80 shadow-xl"
+          >
+            {CHARACTER_ROSTER.map((char) => {
+              const selected = activeCharacter === char.id;
+              return (
+                <button
+                  key={char.id}
+                  type="button"
+                  onClick={() => onSelectCharacter(char.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    selected
+                      ? 'bg-white text-slate-950 shadow-sm'
+                      : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                  }`}
+                >
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: char.accentColor }}
+                  />
+                  <span>{char.shortName}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
 
         {/* Primary Start CTA Button */}
         <div className="pt-1 flex flex-wrap items-center gap-4">

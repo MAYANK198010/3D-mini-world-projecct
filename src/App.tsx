@@ -10,7 +10,7 @@ import { GTAMinimap } from './components/GTAMinimap';
 import { GTAPauseMap } from './components/GTAPauseMap';
 import { GTAHud } from './components/GTAHud';
 import { MobileControls } from './components/MobileControls';
-import { GameMode, PlayerStats, MapBlip } from './types';
+import { GameMode, PlayerStats, MapBlip, CharacterSkinId } from './types';
 import { gameAudio } from './audio/soundEngine';
 import { useDevicePlatform } from './utils/deviceDetector';
 
@@ -43,6 +43,7 @@ export default function App() {
   const [blips, setBlips] = useState<MapBlip[]>([]);
   const [customWaypoint, setCustomWaypoint] = useState<{ x: number; z: number } | null>(null);
   const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [activeCharacter, setActiveCharacter] = useState<CharacterSkinId>('luffy');
 
   // Initialize Three.js GTA Engine
   useEffect(() => {
@@ -52,6 +53,10 @@ export default function App() {
     gtaSceneRef.current = gta;
 
     setBlips(gta.world.blips);
+    setActiveCharacter(gta.player.activeCharacter);
+    gta.player.onCharacterChange = (skin) => {
+      setActiveCharacter(skin);
+    };
 
     gta.onStatsUpdate = (stats) => {
       setPlayerStats(stats);
@@ -174,6 +179,16 @@ export default function App() {
     gtaSceneRef.current?.player.triggerHorn();
   }, []);
 
+  const handleSelectCharacter = useCallback((skin: CharacterSkinId) => {
+    setActiveCharacter(skin);
+    gtaSceneRef.current?.player.setCharacterSkin(skin);
+  }, []);
+
+  const handleCycleCharacter = useCallback(() => {
+    const next = gtaSceneRef.current?.player.cycleCharacterSkin();
+    if (next) setActiveCharacter(next);
+  }, []);
+
   return (
     <div className="relative w-screen h-[100dvh] overflow-hidden bg-slate-950 font-sans select-none">
       {/* 3D WebGL Canvas Viewport */}
@@ -186,6 +201,8 @@ export default function App() {
           controlMode={controlMode}
           detectedPlatform={env.detectedPlatform}
           onChangeControlMode={setControlMode}
+          activeCharacter={activeCharacter}
+          onSelectCharacter={handleSelectCharacter}
         />
       )}
 
@@ -198,6 +215,8 @@ export default function App() {
             controlMode={controlMode}
             detectedPlatform={env.detectedPlatform}
             isPortrait={env.isPortrait}
+            activeCharacter={activeCharacter}
+            onCycleCharacter={handleCycleCharacter}
             onChangeControlMode={setControlMode}
             onToggleMute={handleToggleMute}
             onToggleWantedLevel={handleToggleWantedLevel}

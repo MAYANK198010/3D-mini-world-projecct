@@ -4,11 +4,20 @@
  */
 
 import * as THREE from 'three';
-import { PlayerStats, ControlMode } from '../types';
+import { PlayerStats, ControlMode, CharacterSkinId } from '../types';
 import { DriveableVehicle, InteractiveDoor, WalkableSurface, INFRASTRUCTURE_BUILDING_THEMES, getTerrainElevation, getWaveHeight, getDistanceOutsideCoast } from './worldGenerator';
 import { RaceTrackData } from './raceTrack';
 import { gameAudio } from '../audio/soundEngine';
 import { ParticleSystem } from './particles';
+import {
+  CHARACTER_ROSTER,
+  UploadedCharacterModelId,
+  CharacterInstance,
+  createCharacterInstance,
+  applyCharacterPose,
+  computeHumanGait,
+  createCharacterShadowDisc,
+} from './characterAssets';
 
 // Invisible Coastal Perimeter Barrier: exactly 100m beyond BOTH the City Coastline AND the Extended Eastern 100km Racing Valley
 // City Zone + 100m: x [-168..260], z [-290..300]
@@ -24,22 +33,34 @@ export class PlayerController {
   public playerHeading: number = Math.PI; // Pointing forward down the driveway towards BMW M5 & Kawasaki Ninja
   private currentSpeed: number = 0; // True forward momentum locked to facing direction
 
-  // High-Fidelity Character Rig Parts
+  // High-Fidelity Character Rig Parts (Classic Articulated Operator + Uploaded 3D GLB Avatars)
+  private classicRigGroup: THREE.Group;
+  private uploadedAvatarContainer: THREE.Group;
+  private playerShadowDisc: THREE.Mesh;
+  private uploadedAvatars = new Map<UploadedCharacterModelId, CharacterInstance>();
+  private loadingAvatars = new Set<UploadedCharacterModelId>();
+  public activeCharacter: CharacterSkinId = 'luffy';
+  private activeCharacterRequest: CharacterSkinId = 'luffy';
+  private avatarElapsedTime: number = 0;
+  private currentSlopeLean: number = 0;
+  private isCurrentlySwimming: boolean = false;
+  public onCharacterChange?: (skin: CharacterSkinId) => void;
   private chestGroup: THREE.Group;
   private headGroup: THREE.Group;
   private leftArmGroup: THREE.Group;
   private rightArmGroup: THREE.Group;
-  private leftForearm: THREE.Mesh;
-  private rightForearm: THREE.Mesh;
+  private leftForearm: THREE.Group;
+  private rightForearm: THREE.Group;
   private leftLegGroup: THREE.Group;
   private rightLegGroup: THREE.Group;
-  private leftCalf: THREE.Mesh;
-  private rightCalf: THREE.Mesh;
+  private leftCalf: THREE.Group;
+  private rightCalf: THREE.Group;
 
   // Animation values
   private walkCycle: number = 0;
   private idleTime: number = 0;
   private bankAngle: number = 0;
+  private smoothRunBlend: number = 0;
 
   // State
   public isSprinting: boolean = false;
@@ -55,6 +76,7 @@ export class PlayerController {
     speedKmh: 0,
     inVehicle: false,
     vehicleType: 'none',
+    activeCharacter: 'luffy',
     gear: '1',
     rpm: 900,
     clockTime: '12:00',
@@ -71,9 +93,18 @@ export class PlayerController {
   private brakeStopHoldTimer: number = 0;
   private driftDirection: number = 0;
   private driftDuration: number = 0;
+  private driftChainCount: number = 0;
+  private driftChainTimer: number = 0;
+  private activeSpinMode: 'none' | '360' | 'jturn' = 'none';
+  private spinDir: number = 1;
+  private spinTargetAngle: number = 0;
+  private spinCompletedCount: number = 0;
+  private driftCalloutText: string = '';
+  private driftCalloutTimer: number = 0;
   private skidMarkAccum: number = 0;
   private prevVehicleGear: string = '1';
   private wasBoostActive: boolean = false;
+  private readonly riderLocalPos = new THREE.Vector3();
   private clockMinutes: number = 720; // 12:00 PM start
 
   // Input & Camera Control States
@@ -119,9 +150,20 @@ export class PlayerController {
       this.stats.trackTotalKm = raceTrack.totalLengthKm;
     }
 
-    // 1. Build High-Fidelity 3D Game Character Model
+    // 1. Build High-Fidelity 3D Game Character Model (Classic fallback + Uploaded 3D GLB Avatar Slot)
     this.characterGroup = new THREE.Group();
     this.characterGroup.name = 'GTA_Hero_Character';
+
+    this.classicRigGroup = new THREE.Group();
+    this.classicRigGroup.name = 'Classic_Tactical_Rig';
+    this.characterGroup.add(this.classicRigGroup);
+
+    this.uploadedAvatarContainer = new THREE.Group();
+    this.uploadedAvatarContainer.name = 'Uploaded_3D_Avatar_Slot';
+    this.characterGroup.add(this.uploadedAvatarContainer);
+
+    this.playerShadowDisc = createCharacterShadowDisc();
+    this.characterGroup.add(this.playerShadowDisc);
 
     // Free Fire & GTA 5 High-Realism PBR Materials
     const skinMat = new THREE.MeshStandardMaterial({ color: 0xd59b69, roughness: 0.62 });
@@ -253,75 +295,82 @@ export class PlayerController {
 
     this.chestGroup.add(this.headGroup);
 
-    // (C) Articulated Arms, Deltoid Muscle Caps, Tactical Smartwatch & Knuckle Assault Gloves
+    // (C) Articulated Arms with Proper Elbow Joint Groups so Forearms, Watch & Gloves Move Together!
     const armUpperGeo = new THREE.CylinderGeometry(0.10, 0.09, 0.42, 10);
-    const armLowerGeo = new THREE.CylinderGeometry(0.09, 0.08, 0.40, 10);
+    const armLowerGeo = new THREE.CylinderGeometry(0.088, 0.076, 0.36, 10);
     const handGeo = new THREE.BoxGeometry(0.11, 0.13, 0.09);
 
-    // Left Arm Hierarchy
+    // Left Arm Hierarchy (Shoulder at -0.46, Elbow pivot at y = -0.38)
     this.leftArmGroup = new THREE.Group();
-    this.leftArmGroup.position.set(-0.50, 0.70, 0);
+    this.leftArmGroup.position.set(-0.46, 0.70, 0);
 
-    // Deltoid shoulder cap (compression sleeve)
     const leftUpper = new THREE.Mesh(armUpperGeo, shirtMat);
-    leftUpper.position.y = -0.21;
+    leftUpper.position.y = -0.20;
     this.leftArmGroup.add(leftUpper);
 
-    this.leftForearm = new THREE.Mesh(armLowerGeo, skinMat);
-    this.leftForearm.position.y = -0.42;
-    this.leftArmGroup.add(this.leftForearm);
+    this.leftForearm = new THREE.Group();
+    this.leftForearm.position.set(0, -0.38, 0);
+
+    const leftForearmMesh = new THREE.Mesh(armLowerGeo, skinMat);
+    leftForearmMesh.position.y = -0.17;
+    this.leftForearm.add(leftForearmMesh);
 
     // Tactical GPS Smartwatch / Comms Bracer on Left Forearm
-    const watchBand = new THREE.Mesh(new THREE.CylinderGeometry(0.095, 0.095, 0.08, 12), headsetMat);
-    watchBand.position.y = -0.52;
-    this.leftArmGroup.add(watchBand);
+    const watchBand = new THREE.Mesh(new THREE.CylinderGeometry(0.092, 0.092, 0.08, 12), headsetMat);
+    watchBand.position.y = -0.24;
+    this.leftForearm.add(watchBand);
 
     const watchScreen = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.06, 0.02), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
-    watchScreen.position.set(0, -0.52, 0.10);
-    this.leftArmGroup.add(watchScreen);
+    watchScreen.position.set(0, -0.24, 0.095);
+    this.leftForearm.add(watchScreen);
 
     // Fingerless Assault Combat Glove
     const leftHand = new THREE.Mesh(handGeo, gloveMat);
-    leftHand.position.y = -0.66;
-    this.leftArmGroup.add(leftHand);
+    leftHand.position.y = -0.35;
+    this.leftForearm.add(leftHand);
 
     // Titanium Knuckle Plates
     const leftKnuckles = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.04, 0.03), knuckleMat);
-    leftKnuckles.position.set(0, -0.66, 0.05);
-    this.leftArmGroup.add(leftKnuckles);
+    leftKnuckles.position.set(0, -0.35, 0.05);
+    this.leftForearm.add(leftKnuckles);
 
+    this.leftArmGroup.add(this.leftForearm);
     this.chestGroup.add(this.leftArmGroup);
 
-    // Right Arm Hierarchy
+    // Right Arm Hierarchy (Shoulder at +0.46, Elbow pivot at y = -0.38)
     this.rightArmGroup = new THREE.Group();
-    this.rightArmGroup.position.set(0.50, 0.70, 0);
+    this.rightArmGroup.position.set(0.46, 0.70, 0);
 
     const rightUpper = new THREE.Mesh(armUpperGeo, shirtMat);
-    rightUpper.position.y = -0.21;
+    rightUpper.position.y = -0.20;
     this.rightArmGroup.add(rightUpper);
 
-    this.rightForearm = new THREE.Mesh(armLowerGeo, skinMat);
-    this.rightForearm.position.y = -0.42;
-    this.rightArmGroup.add(this.rightForearm);
+    this.rightForearm = new THREE.Group();
+    this.rightForearm.position.set(0, -0.38, 0);
+
+    const rightForearmMesh = new THREE.Mesh(armLowerGeo, skinMat);
+    rightForearmMesh.position.y = -0.17;
+    this.rightForearm.add(rightForearmMesh);
 
     const rightHand = new THREE.Mesh(handGeo, gloveMat);
-    rightHand.position.y = -0.66;
-    this.rightArmGroup.add(rightHand);
+    rightHand.position.y = -0.35;
+    this.rightForearm.add(rightHand);
 
     const rightKnuckles = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.04, 0.03), knuckleMat);
-    rightKnuckles.position.set(0, -0.66, 0.05);
-    this.rightArmGroup.add(rightKnuckles);
+    rightKnuckles.position.set(0, -0.35, 0.05);
+    this.rightForearm.add(rightKnuckles);
 
+    this.rightArmGroup.add(this.rightForearm);
     this.chestGroup.add(this.rightArmGroup);
-    this.characterGroup.add(this.chestGroup);
+    this.classicRigGroup.add(this.chestGroup);
 
-    // (D) Articulated Legs, Tactical Cargo Pants, Drop-Leg Pistol Holster & Combat Assault Boots
+    // (D) Articulated Legs with Proper Knee Joint Groups so Shins, Knee Pads & Boots Bend Together!
     const legThighGeo = new THREE.CylinderGeometry(0.15, 0.13, 0.50, 10);
-    const legCalfGeo = new THREE.CylinderGeometry(0.13, 0.11, 0.48, 10);
+    const legCalfGeo = new THREE.CylinderGeometry(0.13, 0.11, 0.46, 10);
     const bootFootGeo = new THREE.BoxGeometry(0.22, 0.16, 0.38);
     const bootLugSoleGeo = new THREE.BoxGeometry(0.24, 0.06, 0.40);
 
-    // Left Leg Hierarchy (hip pivot at y=0.95 seamlessly meets pelvis at y=0.93)
+    // Left Leg Hierarchy (hip pivot at y=0.95, knee pivot at y=-0.48)
     this.leftLegGroup = new THREE.Group();
     this.leftLegGroup.position.set(-0.22, 0.95, 0);
 
@@ -338,27 +387,29 @@ export class PlayerController {
     leftPocket.position.set(-0.16, -0.22, 0);
     this.leftLegGroup.add(leftPocket);
 
-    this.leftCalf = new THREE.Mesh(legCalfGeo, cargoPantsMat);
-    this.leftCalf.position.y = -0.65;
-    this.leftLegGroup.add(this.leftCalf);
+    this.leftCalf = new THREE.Group();
+    this.leftCalf.position.set(0, -0.48, 0);
 
-    // Tactical Polymer Knee Guard Pad (Left)
+    const leftCalfMesh = new THREE.Mesh(legCalfGeo, cargoPantsMat);
+    leftCalfMesh.position.y = -0.20;
+    this.leftCalf.add(leftCalfMesh);
+
     const leftKnee = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.08), kneePadMat);
-    leftKnee.position.set(0, -0.48, 0.12);
-    this.leftLegGroup.add(leftKnee);
+    leftKnee.position.set(0, 0, 0.12);
+    this.leftCalf.add(leftKnee);
 
-    // Heavy Commando Assault Combat Boot (Left)
     const leftBoot = new THREE.Mesh(bootFootGeo, bootLeatherMat);
-    leftBoot.position.set(0, -0.92, 0.06);
-    this.leftLegGroup.add(leftBoot);
+    leftBoot.position.set(0, -0.44, 0.06);
+    this.leftCalf.add(leftBoot);
 
     const leftLugSole = new THREE.Mesh(bootLugSoleGeo, bootSoleMat);
-    leftLugSole.position.set(0, -1.01, 0.06);
-    this.leftLegGroup.add(leftLugSole);
+    leftLugSole.position.set(0, -0.53, 0.06);
+    this.leftCalf.add(leftLugSole);
 
-    this.characterGroup.add(this.leftLegGroup);
+    this.leftLegGroup.add(this.leftCalf);
+    this.classicRigGroup.add(this.leftLegGroup);
 
-    // Right Leg Hierarchy
+    // Right Leg Hierarchy (hip pivot at y=0.95, knee pivot at y=-0.48)
     this.rightLegGroup = new THREE.Group();
     this.rightLegGroup.position.set(0.22, 0.95, 0);
 
@@ -375,36 +426,164 @@ export class PlayerController {
     holster.position.set(0.17, -0.24, 0);
     this.rightLegGroup.add(holster);
 
-    // Gold/Titanium Pistol Grip in Holster
     const pistolGrip = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.10, 0.08), goldPistolMat);
     pistolGrip.position.set(0.17, -0.09, -0.02);
     pistolGrip.rotation.x = -0.3;
     this.rightLegGroup.add(pistolGrip);
 
-    this.rightCalf = new THREE.Mesh(legCalfGeo, cargoPantsMat);
-    this.rightCalf.position.y = -0.65;
-    this.rightLegGroup.add(this.rightCalf);
+    this.rightCalf = new THREE.Group();
+    this.rightCalf.position.set(0, -0.48, 0);
 
-    // Tactical Polymer Knee Guard Pad (Right)
+    const rightCalfMesh = new THREE.Mesh(legCalfGeo, cargoPantsMat);
+    rightCalfMesh.position.y = -0.20;
+    this.rightCalf.add(rightCalfMesh);
+
     const rightKnee = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.14, 0.08), kneePadMat);
-    rightKnee.position.set(0, -0.48, 0.12);
-    this.rightLegGroup.add(rightKnee);
+    rightKnee.position.set(0, 0, 0.12);
+    this.rightCalf.add(rightKnee);
 
-    // Heavy Commando Assault Combat Boot (Right)
     const rightBoot = new THREE.Mesh(bootFootGeo, bootLeatherMat);
-    rightBoot.position.set(0, -0.92, 0.06);
-    this.rightLegGroup.add(rightBoot);
+    rightBoot.position.set(0, -0.44, 0.06);
+    this.rightCalf.add(rightBoot);
 
     const rightLugSole = new THREE.Mesh(bootLugSoleGeo, bootSoleMat);
-    rightLugSole.position.set(0, -1.01, 0.06);
-    this.rightLegGroup.add(rightLugSole);
+    rightLugSole.position.set(0, -0.53, 0.06);
+    this.rightCalf.add(rightLugSole);
 
-    this.characterGroup.add(this.rightLegGroup);
+    this.rightLegGroup.add(this.rightCalf);
+    this.classicRigGroup.add(this.rightLegGroup);
 
     this.characterGroup.position.copy(this.playerPosition);
 
+    // Load saved character preference (defaulting to fully-rigged Monkey D. Luffy 3D model)
+    let initialSkin: CharacterSkinId = 'luffy';
+    try {
+      const saved = window.localStorage.getItem('vgrand_hero_character') as CharacterSkinId | null;
+      if (saved && CHARACTER_ROSTER.some((c) => c.id === saved)) {
+        initialSkin = saved;
+      }
+    } catch {
+      // Ignore storage access errors in restricted iframes
+    }
+    this.setCharacterSkin(initialSkin);
+
     // 2. Setup Keyboard, Mouse, Wheel & Touch Listeners
     this.setupInputs();
+  }
+
+  public setCharacterSkin(skin: CharacterSkinId) {
+    this.activeCharacter = skin;
+    this.activeCharacterRequest = skin;
+    this.stats.activeCharacter = skin;
+    try {
+      window.localStorage.setItem('vgrand_hero_character', skin);
+    } catch {
+      // Ignore storage errors
+    }
+
+    // Hide all loaded GLB avatars first
+    this.uploadedAvatars.forEach((inst) => {
+      inst.root.visible = false;
+    });
+
+    if (skin === 'classic') {
+      this.classicRigGroup.visible = true;
+      this.onCharacterChange?.(skin);
+      return;
+    }
+
+    const existing = this.uploadedAvatars.get(skin);
+    if (existing) {
+      existing.root.visible = true;
+      this.classicRigGroup.visible = false;
+      this.onCharacterChange?.(skin);
+      return;
+    }
+
+    // Show classic rig gracefully while the GLB streams in, then swap seamlessly
+    this.classicRigGroup.visible = true;
+    this.onCharacterChange?.(skin);
+
+    if (this.loadingAvatars.has(skin)) return;
+    this.loadingAvatars.add(skin);
+
+    createCharacterInstance(skin)
+      .then((inst) => {
+        this.loadingAvatars.delete(skin);
+        this.uploadedAvatars.set(skin, inst);
+        this.uploadedAvatarContainer.add(inst.root);
+        if (this.activeCharacterRequest === skin) {
+          this.uploadedAvatars.forEach((other, key) => {
+            other.root.visible = key === skin;
+          });
+          this.classicRigGroup.visible = false;
+        } else {
+          inst.root.visible = false;
+        }
+      })
+      .catch(() => {
+        this.loadingAvatars.delete(skin);
+      });
+  }
+
+  public cycleCharacterSkin(): CharacterSkinId {
+    const idx = CHARACTER_ROSTER.findIndex((c) => c.id === this.activeCharacter);
+    const next = CHARACTER_ROSTER[(idx + 1) % CHARACTER_ROSTER.length].id;
+    this.setCharacterSkin(next);
+    return next;
+  }
+
+  private updateUploadedAvatarPose(delta: number) {
+    this.avatarElapsedTime += delta;
+    this.playerShadowDisc.visible = !this.inVehicle && !this.isCurrentlySwimming;
+
+    if (this.activeCharacter === 'classic') return;
+    const inst = this.uploadedAvatars.get(this.activeCharacter);
+    if (!inst || !inst.root.visible) return;
+
+    const v = this.activeVehicle;
+    let mode: 'idle' | 'move' | 'jump' | 'swim' | 'bike' | 'pilot' = 'idle';
+    let speedRatio = 0;
+    let steerAngle = 0;
+
+    if (this.inVehicle && v) {
+      if (v.type === 'bike') {
+        mode = 'bike';
+        speedRatio = Math.min(1, Math.abs(v.speed) / Math.max(1, v.maxSpeed));
+        steerAngle = v.forkPivot ? v.forkPivot.rotation.y : v.steerAngle;
+      } else if (v.type === 'helicopter' || v.type === 'boat') {
+        mode = 'pilot';
+      }
+    } else if (this.isCurrentlySwimming) {
+      mode = 'swim';
+      speedRatio = Math.min(1, this.currentSpeed / 6.6);
+    } else if (this.isJumping) {
+      mode = 'jump';
+    } else if (this.currentSpeed > 0.12) {
+      mode = 'move';
+      speedRatio = Math.min(1, this.currentSpeed / 14.0);
+    } else {
+      mode = 'idle';
+    }
+
+    applyCharacterPose(
+      inst,
+      {
+        mode,
+        time: this.avatarElapsedTime,
+        walkCycle: this.walkCycle,
+        speedRatio,
+        isSprinting: this.smoothRunBlend > 0.35,
+        slopeLean: this.currentSlopeLean,
+        steerAngle,
+        landingImpact: this.landingImpact,
+      },
+      delta
+    );
+  }
+
+  public updateIdleAvatar(delta: number) {
+    this.updateUploadedAvatarPose(delta);
   }
 
   public setControlMode(mode: ControlMode) {
@@ -543,6 +722,11 @@ export class PlayerController {
       // Cycle Camera Angle (V always, or C when not descending in helicopter)
       if (e.code === 'KeyV' || (e.code === 'KeyC' && (!this.inVehicle || this.activeVehicle?.type !== 'helicopter'))) {
         this.cycleCameraMode();
+      }
+
+      // Switch Playable 3D Hero Character (U)
+      if (e.code === 'KeyU') {
+        this.cycleCharacterSkin();
       }
 
       // Car / Bike / Boat Horn (H)
@@ -827,6 +1011,9 @@ export class PlayerController {
       this.checkDoorProximity(doors);
     }
 
+    // Animate uploaded 3D hero character skeleton / athletic posture
+    this.updateUploadedAvatarPose(delta);
+
     // Animate all doors smoothly towards their target progress
     this.animateDoors(delta, doors);
 
@@ -995,39 +1182,58 @@ export class PlayerController {
       const isClimbingUp = slopeAngle > 0.08;
       const isDescending = slopeAngle < -0.08;
 
-      const animRate = (this.isSprinting ? 18.0 : 10.0) * (isClimbingUp ? 0.88 : (isDescending ? 1.15 : 1.0));
-      this.walkCycle += delta * animRate;
-      const baseSwing = this.isSprinting ? 0.95 : 0.52;
-      const swing = Math.sin(this.walkCycle) * (isClimbingUp ? baseSwing * 1.15 : baseSwing);
-      // Higher knee lift when climbing up a mountain slope
-      const climbKneeLift = isClimbingUp ? Math.min(0.45, slopeAngle * 0.85) : 0;
+      // Ground-speed locked stride cadence so boots & sandals plant naturally without skating!
+      const targetRunBlend = this.isSprinting
+        ? THREE.MathUtils.clamp((this.currentSpeed - 6.0) / 7.5, 0.55, 1.0)
+        : THREE.MathUtils.clamp((this.currentSpeed - 6.8) / 5.0, 0, 0.25);
+      this.smoothRunBlend = THREE.MathUtils.damp(this.smoothRunBlend, targetRunBlend, 10.0, delta);
 
-      this.leftLegGroup.rotation.x = swing + (swing > 0 ? climbKneeLift : 0);
-      this.rightLegGroup.rotation.x = -swing + (-swing > 0 ? climbKneeLift : 0);
-      this.leftCalf.rotation.x = Math.max(0, -swing * 0.95) + climbKneeLift * 0.45;
-      this.rightCalf.rotation.x = Math.max(0, swing * 0.95) + climbKneeLift * 0.45;
+      const stridePerMeter = THREE.MathUtils.lerp(1.55, 1.08, this.smoothRunBlend) * (isClimbingUp ? 0.92 : (isDescending ? 1.08 : 1.0));
+      this.walkCycle += delta * this.currentSpeed * stridePerMeter;
 
-      const armDrive = isClimbingUp ? 1.05 : 0.85;
-      this.leftArmGroup.rotation.x = -swing * armDrive;
-      this.rightArmGroup.rotation.x = swing * armDrive;
-
-      // Realistic mountain climbing forward torso lean & downhill backward bracing posture
-      const baseLean = this.isSprinting ? 0.20 : 0.06;
       const slopeLean = isClimbingUp
         ? THREE.MathUtils.clamp(slopeAngle * 0.95, 0, 0.42)
         : (isDescending ? THREE.MathUtils.clamp(slopeAngle * 0.55, -0.22, 0) : 0);
-      this.chestGroup.rotation.x = THREE.MathUtils.damp(
-        this.chestGroup.rotation.x,
-        baseLean + slopeLean,
-        12.0,
-        delta
+      this.currentSlopeLean = slopeLean;
+
+      // Full Biomechanical Human Gait applied to Classic Articulated Rig (Luffy, Maxim & Soldier use same gait in applyCharacterPose!)
+      const gait = computeHumanGait(
+        this.walkCycle,
+        this.smoothRunBlend,
+        slopeLean,
+        THREE.MathUtils.clamp(this.currentSpeed / 4.2, 0.25, 1.0)
       );
+      const climbKneeLift = isClimbingUp ? Math.min(0.38, slopeAngle * 0.72) : 0;
 
-      // Head bob & stride bounce
-      this.headGroup.position.y = 0.85 + Math.abs(Math.sin(this.walkCycle * 2)) * (this.isSprinting ? 0.06 : 0.03);
+      this.leftLegGroup.rotation.set(gait.thighL - (gait.thighL < 0 ? climbKneeLift : 0), 0, 0.03);
+      this.rightLegGroup.rotation.set(gait.thighR - (gait.thighR < 0 ? climbKneeLift : 0), 0, -0.03);
+      this.leftCalf.rotation.set(gait.kneeL + climbKneeLift * 0.45, 0, 0);
+      this.rightCalf.rotation.set(gait.kneeR + climbKneeLift * 0.45, 0, 0);
 
-      // Footstep audio and dust particles
-      this.footstepTimer += delta * (this.isSprinting ? 4.5 : 2.6);
+      // Counter-swinging arms with natural phase-lagged elbow flexion
+      this.leftArmGroup.rotation.set(-gait.armL, 0, 0.05 + this.smoothRunBlend * 0.06);
+      this.rightArmGroup.rotation.set(-gait.armR, 0, -(0.05 + this.smoothRunBlend * 0.06));
+      this.leftForearm.rotation.set(-gait.elbowL, 0, 0);
+      this.rightForearm.rotation.set(-gait.elbowR, 0, 0);
+
+      // Realistic torso forward drive, counter-twist & stabilized head gaze
+      this.chestGroup.rotation.set(
+        THREE.MathUtils.damp(this.chestGroup.rotation.x, gait.spinePitch, 14.0, delta),
+        THREE.MathUtils.damp(this.chestGroup.rotation.y, gait.chestYaw, 14.0, delta),
+        THREE.MathUtils.damp(this.chestGroup.rotation.z, gait.chestRoll, 14.0, delta)
+      );
+      this.headGroup.rotation.set(
+        THREE.MathUtils.damp(this.headGroup.rotation.x, gait.headPitch, 14.0, delta),
+        THREE.MathUtils.damp(this.headGroup.rotation.y, gait.headYaw, 14.0, delta),
+        0
+      );
+      this.headGroup.position.y = 0.85 + Math.max(0, gait.hipBobY) * 0.45;
+      this.chestGroup.position.y = 1.0 + gait.hipBobY;
+      this.leftLegGroup.position.y = 0.95 + gait.hipBobY * 0.75;
+      this.rightLegGroup.position.y = 0.95 + gait.hipBobY * 0.75;
+
+      // Footstep audio and dust particles synced to real stride cadence
+      this.footstepTimer += delta * this.currentSpeed * stridePerMeter / Math.PI;
       if (this.footstepTimer >= 1.0) {
         this.footstepTimer = 0;
         gameAudio.playFootstep(this.isSprinting);
@@ -1040,18 +1246,32 @@ export class PlayerController {
     } else {
       // Idle Breathing & Resting Rig
       this.idleTime += delta * 2.2;
+      this.smoothRunBlend = THREE.MathUtils.damp(this.smoothRunBlend, 0, 12, delta);
       const breath = Math.sin(this.idleTime) * 0.02;
       this.chestGroup.scale.set(1.0 + breath * 0.5, 1.0 + breath, 1.0 + breath * 0.5);
 
       this.characterGroup.rotation.z = THREE.MathUtils.damp(this.characterGroup.rotation.z, 0, 14, delta);
       this.chestGroup.rotation.x = THREE.MathUtils.damp(this.chestGroup.rotation.x, 0, 14, delta);
+      this.chestGroup.rotation.y = THREE.MathUtils.damp(this.chestGroup.rotation.y, 0, 14, delta);
+      this.chestGroup.rotation.z = THREE.MathUtils.damp(this.chestGroup.rotation.z, 0, 14, delta);
+      this.headGroup.rotation.x = THREE.MathUtils.damp(this.headGroup.rotation.x, 0, 14, delta);
+      this.headGroup.rotation.y = THREE.MathUtils.damp(this.headGroup.rotation.y, 0, 14, delta);
       this.leftLegGroup.rotation.x = THREE.MathUtils.damp(this.leftLegGroup.rotation.x, 0, 14, delta);
       this.rightLegGroup.rotation.x = THREE.MathUtils.damp(this.rightLegGroup.rotation.x, 0, 14, delta);
       this.leftCalf.rotation.x = THREE.MathUtils.damp(this.leftCalf.rotation.x, 0, 14, delta);
       this.rightCalf.rotation.x = THREE.MathUtils.damp(this.rightCalf.rotation.x, 0, 14, delta);
-      this.leftArmGroup.rotation.x = THREE.MathUtils.damp(this.leftArmGroup.rotation.x, 0.08, 14, delta);
-      this.rightArmGroup.rotation.x = THREE.MathUtils.damp(this.rightArmGroup.rotation.x, -0.08, 14, delta);
+      this.leftArmGroup.rotation.x = THREE.MathUtils.damp(this.leftArmGroup.rotation.x, -0.05, 14, delta);
+      this.rightArmGroup.rotation.x = THREE.MathUtils.damp(this.rightArmGroup.rotation.x, -0.05, 14, delta);
+      this.leftArmGroup.rotation.z = THREE.MathUtils.damp(this.leftArmGroup.rotation.z, 0.04, 14, delta);
+      this.rightArmGroup.rotation.z = THREE.MathUtils.damp(this.rightArmGroup.rotation.z, -0.04, 14, delta);
+      this.leftForearm.rotation.x = THREE.MathUtils.damp(this.leftForearm.rotation.x, -0.18, 14, delta);
+      this.rightForearm.rotation.x = THREE.MathUtils.damp(this.rightForearm.rotation.x, -0.18, 14, delta);
+      this.headGroup.position.y = THREE.MathUtils.damp(this.headGroup.position.y, 0.85, 14, delta);
+      this.chestGroup.position.y = THREE.MathUtils.damp(this.chestGroup.position.y, 1.0, 14, delta);
+      this.leftLegGroup.position.y = THREE.MathUtils.damp(this.leftLegGroup.position.y, 0.95, 14, delta);
+      this.rightLegGroup.position.y = THREE.MathUtils.damp(this.rightLegGroup.position.y, 0.95, 14, delta);
 
+      this.currentSlopeLean = 0;
       this.stats.speedKmh = 0;
     }
 
@@ -1061,6 +1281,7 @@ export class PlayerController {
     const waveY = getWaveHeight(this.playerPosition.x, this.playerPosition.z, timeSec);
     // If player enters deep ocean water without a pier or deck surface, tread water / swim
     const isSwimming = sampleY < -0.4;
+    this.isCurrentlySwimming = isSwimming;
     const groundY = isSwimming ? (waveY - 0.75) : sampleY;
 
     if (this.isJumping && !isSwimming) {
@@ -1089,16 +1310,14 @@ export class PlayerController {
       }
     }
 
-    // Landing Compression Recovery (preserves 0.95m hip pivot height so legs stay seamlessly attached to torso!)
+    // Landing Compression Recovery (additive so walking/running gait hip bob is preserved)
     if (this.landingImpact > 0.01) {
       this.landingImpact = THREE.MathUtils.damp(this.landingImpact, 0, 12.0, delta);
-      this.chestGroup.position.y = 1.0 - this.landingImpact * 0.16;
-      this.leftLegGroup.position.y = 0.95 - this.landingImpact * 0.10;
-      this.rightLegGroup.position.y = 0.95 - this.landingImpact * 0.10;
+      this.chestGroup.position.y -= this.landingImpact * 0.16;
+      this.leftLegGroup.position.y -= this.landingImpact * 0.10;
+      this.rightLegGroup.position.y -= this.landingImpact * 0.10;
     } else {
-      this.chestGroup.position.y = 1.0;
-      this.leftLegGroup.position.y = 0.95;
-      this.rightLegGroup.position.y = 0.95;
+      this.landingImpact = 0;
     }
 
     // Swimming posture and arm stroke when swimming in the ocean
@@ -1134,19 +1353,17 @@ export class PlayerController {
     this.characterGroup.rotation.z = v.bodyGroup.rotation.z;
     this.characterGroup.rotation.x = v.bodyGroup.rotation.x;
 
-    // Pilot seated pose gripping flight controls
+    // Pilot seated pose gripping flight controls (negative X swings arms/thighs FORWARD +Z!)
     this.chestGroup.rotation.x = 0.12;
     this.headGroup.rotation.x = 0;
-    this.leftArmGroup.rotation.x = 0.65;
-    this.leftArmGroup.rotation.z = -0.15;
-    this.leftForearm.rotation.x = 0.45; // Left hand on collective stick
-    this.rightArmGroup.rotation.x = 0.55;
-    this.rightArmGroup.rotation.z = 0.15;
-    this.rightForearm.rotation.x = 0.45; // Right hand on cyclic stick
-    this.leftLegGroup.rotation.x = 1.15;
-    this.rightLegGroup.rotation.x = 1.15;
-    this.leftCalf.rotation.x = -1.25;
-    this.rightCalf.rotation.x = -1.25;
+    this.leftArmGroup.rotation.set(-0.62, 0, 0.14);
+    this.leftForearm.rotation.set(-0.52, 0, 0); // Left hand forward on collective stick
+    this.rightArmGroup.rotation.set(-0.56, 0, -0.14);
+    this.rightForearm.rotation.set(-0.52, 0, 0); // Right hand forward on cyclic stick
+    this.leftLegGroup.rotation.set(-1.12, 0, -0.08);
+    this.rightLegGroup.rotation.set(-1.12, 0, 0.08);
+    this.leftCalf.rotation.set(1.18, 0, 0);
+    this.rightCalf.rotation.set(1.18, 0, 0);
 
     // 1. Turbine Spool-Up & Rotor Physics
     v.targetRpm = 450; // Operational 450 RPM
@@ -1287,27 +1504,9 @@ export class PlayerController {
     const isBike = v.type === 'bike';
     const isBoat = v.type === 'boat';
 
-    // Character visibility & position
+    // Character visibility & initial boat pose (bike rider IK pose is applied AFTER fork & bike transforms below!)
     if (isBike) {
       this.characterGroup.visible = true;
-      this.characterGroup.position.set(v.position.x, v.position.y + 0.05, v.position.z);
-      this.characterGroup.rotation.y = v.heading;
-      this.characterGroup.rotation.z = v.bodyGroup.rotation.z;
-      this.characterGroup.rotation.x = v.bodyGroup.rotation.x;
-
-      // Superbike racing tuck posture
-      this.chestGroup.rotation.x = 0.55;
-      this.headGroup.rotation.x = -0.45;
-      this.leftArmGroup.rotation.x = 0.85;
-      this.rightArmGroup.rotation.x = 0.85;
-      this.leftArmGroup.rotation.z = -0.22;
-      this.rightArmGroup.rotation.z = 0.22;
-      this.leftForearm.rotation.x = 0.38;
-      this.rightForearm.rotation.x = 0.38;
-      this.leftLegGroup.rotation.x = 0.85;
-      this.rightLegGroup.rotation.x = 0.85;
-      this.leftCalf.rotation.x = -1.35;
-      this.rightCalf.rotation.x = -1.35;
     } else if (isBoat) {
       // Captain standing at flybridge helm console
       this.characterGroup.visible = true;
@@ -1320,19 +1519,17 @@ export class PlayerController {
       this.characterGroup.rotation.z = v.bodyGroup.rotation.z;
       this.characterGroup.rotation.x = v.bodyGroup.rotation.x;
 
-      // Standing captain posture at the helm
-      this.chestGroup.rotation.x = 0.04;
+      // Standing captain posture reaching forward onto the helm wheel
+      this.chestGroup.rotation.x = 0.08;
       this.headGroup.rotation.x = 0;
-      this.leftArmGroup.rotation.x = 0.65;
-      this.rightArmGroup.rotation.x = 0.65;
-      this.leftArmGroup.rotation.z = -0.15;
-      this.rightArmGroup.rotation.z = 0.15;
-      this.leftForearm.rotation.x = 0.35;
-      this.rightForearm.rotation.x = 0.35;
-      this.leftLegGroup.rotation.x = 0.08;
-      this.rightLegGroup.rotation.x = -0.08;
-      this.leftCalf.rotation.x = 0.04;
-      this.rightCalf.rotation.x = 0.04;
+      this.leftArmGroup.rotation.set(-0.68, 0, 0.16);
+      this.rightArmGroup.rotation.set(-0.68, 0, -0.16);
+      this.leftForearm.rotation.set(-0.42, 0, 0);
+      this.rightForearm.rotation.set(-0.42, 0, 0);
+      this.leftLegGroup.rotation.set(-0.08, 0, -0.05);
+      this.rightLegGroup.rotation.set(0.08, 0, 0.05);
+      this.leftCalf.rotation.set(0.05, 0, 0);
+      this.rightCalf.rotation.set(0.05, 0, 0);
     } else {
       this.characterGroup.visible = false;
     }
@@ -1403,87 +1600,237 @@ export class PlayerController {
       if (Math.abs(v.speed) < 0.08) v.speed = 0;
     }
 
-    // 3. Silky-Smooth True Lateral Drift Physics, Slip Angle, Counter-Steer & Drift Exit Boost
+    // 3. Full Drift Physics Suite: 360° Drift Spins, Donut Burnouts, 180° J-Turns, Scandinavian Flicks & Deep Powerslides
     let driftExitPop = false;
+    let isDonutNow = false;
+    if (this.driftCalloutTimer > 0) {
+      this.driftCalloutTimer = Math.max(0, this.driftCalloutTimer - delta);
+      if (this.driftCalloutTimer <= 0) this.driftCalloutText = '';
+    }
+    if (this.driftChainTimer > 0) {
+      this.driftChainTimer = Math.max(0, this.driftChainTimer - delta);
+      if (this.driftChainTimer <= 0) {
+        this.driftChainCount = 0;
+        this.spinCompletedCount = 0;
+      }
+    }
+
     if (!isBoat) {
       const forwardSpeed = Math.max(0, v.speed);
-      const intentionalDrift = Boolean(handbrake && forwardSpeed > 5.5);
-      const highSpeedSlide = Math.abs(v.steerAngle) > maxLock * 0.88 && speedKmh > 130 && effectiveThrottle > 0;
-      const isDriftingNow = intentionalDrift || highSpeedSlide;
+      const steerSign = Math.abs(steerInput) > 0.25 ? Math.sign(steerInput) : 0;
 
-      if (isDriftingNow) {
-        // Lock or smoothly blend drift direction from steering input (keeps powerslide alive even while feathering!)
-        if (Math.abs(steerInput) > 0.08) {
-          this.driftDirection = THREE.MathUtils.damp(this.driftDirection, Math.sign(steerInput), 7.5, delta);
-        } else if (Math.abs(this.driftDirection) < 0.15) {
-          this.driftDirection = Math.sign(v.steerAngle || 0);
-        }
+      // A. Trigger 180° Reverse J-Turn (Reversing fast + DRIFT + STEER)
+      if (this.activeSpinMode === 'none' && handbrake && v.speed < -5.2 && steerSign !== 0) {
+        this.activeSpinMode = 'jturn';
+        this.spinDir = steerSign;
+        this.spinTargetAngle = steerSign * Math.PI;
+        v.spinAngle = 0;
+        driftExitPop = true;
+      }
 
-        // Preserve smooth powerslide momentum (works effortlessly both with GAS+DRIFT on PC and one-thumb DRIFT on mobile!)
-        const hasSlideDir = Math.abs(this.driftDirection) > 0.18;
-        if (handbrake) {
-          const driftDrag = hasSlideDir ? (effectiveThrottle ? 0.35 : 0.72) : 3.0;
-          const driftFloorSpeed = hasSlideDir ? Math.max(11, v.speed * (effectiveThrottle ? 0.94 : 0.86)) : 0;
-          v.speed = THREE.MathUtils.damp(v.speed, driftFloorSpeed, driftDrag, delta);
-        }
+      // B. Trigger Full 360° Drift Spin (High-speed DRIFT + BOOST + STEER, OR sustained full-lock high-speed drift!)
+      const wantTurbo360 = handbrake && boostActive && forwardSpeed > 11.0 && steerSign !== 0;
+      const wantDeep360 = handbrake && forwardSpeed > 15.5 && Math.abs(steerInput) > 0.72 && this.driftDuration > 1.05;
+      if (this.activeSpinMode === 'none' && (wantTurbo360 || wantDeep360)) {
+        this.activeSpinMode = '360';
+        this.spinDir = steerSign || Math.sign(this.driftDirection || 1);
+        this.spinTargetAngle = this.spinDir * Math.PI * 2;
+        v.spinAngle = 0;
+        driftExitPop = true;
+      }
 
-        // Compute graceful target tail-out slip angle (~29° max for cars, ~18° for superbikes)
-        const speedSlipScale = THREE.MathUtils.clamp((forwardSpeed - 5.0) / 22.0, 0.28, 1.0);
-        const maxSlipRad = isBike ? 0.31 : 0.50;
-        const steerBoost = 0.72 + Math.abs(steerInput) * 0.28;
-        const targetSlipAngle = this.driftDirection * maxSlipRad * speedSlipScale * steerBoost;
+      // C. Execute Active 360° Drift Spin or 180° J-Turn Motion
+      if (this.activeSpinMode === '360') {
+        const currentSpin = v.spinAngle ?? 0;
+        const remaining = Math.abs(this.spinTargetAngle - currentSpin);
+        // Smooth velocity-curved 360° rotation with graceful ease-out into straight exit
+        const spinRate = THREE.MathUtils.clamp(remaining * 3.4 + 2.8, 2.9, isBike ? 6.2 : 5.6);
+        const step = Math.min(remaining, spinRate * delta);
+        v.spinAngle = currentSpin + this.spinDir * step;
 
-        v.slipAngle = THREE.MathUtils.damp(v.slipAngle ?? 0, targetSlipAngle, 4.8, delta);
-        v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, hasSlideDir ? 1.0 : 0.45, 5.5, delta);
+        // Preserve smooth forward glide down the road/track while spinning 360°
+        const glideFloor = Math.max(12.5, v.speed * 0.96);
+        v.speed = THREE.MathUtils.damp(v.speed, glideFloor, 0.55, delta);
+        v.slipAngle = THREE.MathUtils.damp(v.slipAngle ?? 0, this.spinDir * (isBike ? 0.24 : 0.36), 5.0, delta);
+        v.driftSlip = 1.0;
         this.driftDuration += delta;
-      } else {
-        // Crisp drift-exit traction surge + exhaust backfire when cleanly snapping out of a sustained drift!
-        if (this.driftDuration > 0.45 && v.speed > 9) {
-          if (effectiveThrottle) {
-            v.speed = Math.min(effectiveMaxSpeed, v.speed + (isBike ? 2.6 : 3.2));
-          }
+
+        if (remaining <= 0.04) {
+          v.spinAngle = 0;
+          this.activeSpinMode = 'none';
+          this.driftDuration = 0.20;
+          this.spinCompletedCount += 1;
+          this.driftChainTimer = 3.2;
+          this.stats.cash += 500;
+          this.driftCalloutText =
+            this.spinCompletedCount >= 2 ? `${this.spinCompletedCount * 360}° SUPER SPIN!` : '360° DRIFT!';
+          this.driftCalloutTimer = 1.9;
           driftExitPop = true;
         }
-        this.driftDuration = 0;
-        this.driftDirection = THREE.MathUtils.damp(this.driftDirection, 0, 5.5, delta);
-        v.slipAngle = THREE.MathUtils.damp(v.slipAngle ?? 0, 0, 5.0, delta);
-        v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, 0, 4.8, delta);
-        if (Math.abs(v.slipAngle) < 0.002) v.slipAngle = 0;
+      } else if (this.activeSpinMode === 'jturn') {
+        const currentSpin = v.spinAngle ?? 0;
+        const remaining = Math.abs(this.spinTargetAngle - currentSpin);
+        const spinRate = THREE.MathUtils.clamp(remaining * 4.2 + 3.2, 3.2, 6.4);
+        const step = Math.min(remaining, spinRate * delta);
+        v.spinAngle = currentSpin + this.spinDir * step;
+        v.driftSlip = 1.0;
+
+        if (remaining <= 0.04) {
+          // Snap cleanly onto the reversed forward heading and launch forward!
+          v.heading += this.spinDir * Math.PI;
+          v.spinAngle = 0;
+          v.slipAngle = 0;
+          v.speed = Math.max(8.5, Math.abs(v.speed) * 0.92);
+          this.activeSpinMode = 'none';
+          this.driftChainTimer = 2.6;
+          this.stats.cash += 250;
+          this.driftCalloutText = '180° J-TURN!';
+          this.driftCalloutTimer = 1.7;
+          driftExitPop = true;
+        }
+      } else {
+        v.spinAngle = THREE.MathUtils.damp(v.spinAngle ?? 0, 0, 12.0, delta);
+        if (Math.abs(v.spinAngle) < 0.002) v.spinAngle = 0;
+
+        // D. Low-Speed / Standstill Donut Burnout Spin (GAS/BOOST + DRIFT + STEER)
+        isDonutNow = Boolean(handbrake && effectiveThrottle && steerSign !== 0 && v.speed >= -2.0 && v.speed <= 8.5);
+
+        if (isDonutNow) {
+          this.driftDirection = THREE.MathUtils.damp(this.driftDirection, steerSign, 8.0, delta);
+          const donutSpeed = isBike ? 4.4 : 5.6;
+          v.speed = THREE.MathUtils.damp(v.speed, donutSpeed, 4.5, delta);
+          v.heading += steerSign * (isBike ? 3.25 : 2.95) * delta;
+          v.slipAngle = THREE.MathUtils.damp(v.slipAngle ?? 0, steerSign * (isBike ? 0.42 : 0.70), 6.2, delta);
+          v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, 1.0, 8.0, delta);
+          this.driftDuration += delta;
+          this.driftChainTimer = 2.2;
+        } else {
+          // E. Sweeping Powerslide, Deep Drift & Scandinavian Flick Drift Chain Transitions
+          const intentionalDrift = Boolean(handbrake && forwardSpeed > 4.5);
+          const highSpeedSlide = Math.abs(v.steerAngle) > maxLock * 0.85 && speedKmh > 122 && effectiveThrottle > 0;
+          const isDriftingNow = intentionalDrift || highSpeedSlide;
+
+          if (isDriftingNow) {
+            // Detect Scandinavian Flick / rapid side-to-side drift transition!
+            if (
+              steerSign !== 0 &&
+              Math.abs(this.driftDirection) > 0.45 &&
+              steerSign !== Math.sign(this.driftDirection) &&
+              Math.abs(v.slipAngle ?? 0) > 0.22
+            ) {
+              this.driftChainCount = Math.min(8, this.driftChainCount + 1);
+              this.driftChainTimer = 3.0;
+              this.driftCalloutText =
+                this.driftChainCount >= 2 ? `DRIFT CHAIN x${this.driftChainCount}` : 'TRANSITION DRIFT!';
+              this.driftCalloutTimer = 1.4;
+              driftExitPop = true;
+            }
+
+            if (Math.abs(steerInput) > 0.08) {
+              this.driftDirection = THREE.MathUtils.damp(this.driftDirection, Math.sign(steerInput), 7.8, delta);
+            } else if (Math.abs(this.driftDirection) < 0.15) {
+              this.driftDirection = Math.sign(v.steerAngle || 0);
+            }
+
+            const hasSlideDir = Math.abs(this.driftDirection) > 0.18;
+            if (handbrake) {
+              const driftDrag = hasSlideDir ? (effectiveThrottle ? 0.30 : 0.68) : 2.8;
+              const driftFloorSpeed = hasSlideDir ? Math.max(11.5, v.speed * (effectiveThrottle ? 0.95 : 0.88)) : 0;
+              v.speed = THREE.MathUtils.damp(v.speed, driftFloorSpeed, driftDrag, delta);
+            }
+
+            // Deep controllable drift angles (~45° max for cars, ~26° for superbikes)
+            const speedSlipScale = THREE.MathUtils.clamp((forwardSpeed - 4.0) / 20.0, 0.32, 1.0);
+            const maxSlipRad = isBike ? 0.46 : 0.78;
+            const steerBoost = 0.68 + Math.abs(steerInput) * 0.32;
+            const targetSlipAngle = this.driftDirection * maxSlipRad * speedSlipScale * steerBoost;
+
+            v.slipAngle = THREE.MathUtils.damp(v.slipAngle ?? 0, targetSlipAngle, 4.9, delta);
+            v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, hasSlideDir ? 1.0 : 0.48, 5.8, delta);
+            this.driftDuration += delta;
+            this.driftChainTimer = Math.max(this.driftChainTimer, 1.8);
+          } else {
+            // Crisp drift-exit traction surge + exhaust backfire when snapping cleanly out of a drift!
+            if (this.driftDuration > 0.42 && v.speed > 8.5) {
+              if (effectiveThrottle) {
+                v.speed = Math.min(effectiveMaxSpeed, v.speed + (isBike ? 2.8 : 3.5));
+              }
+              driftExitPop = true;
+            }
+            this.driftDuration = 0;
+            this.driftDirection = THREE.MathUtils.damp(this.driftDirection, 0, 5.8, delta);
+            v.slipAngle = THREE.MathUtils.damp(v.slipAngle ?? 0, 0, 5.4, delta);
+            v.driftSlip = THREE.MathUtils.damp(v.driftSlip ?? 0, 0, 5.0, delta);
+            if (Math.abs(v.slipAngle) < 0.002) v.slipAngle = 0;
+          }
+        }
       }
 
       const activeSlipIntensity = Math.min(
         1.0,
-        Math.max(v.driftSlip ?? 0, Math.abs(v.slipAngle ?? 0) / (isBike ? 0.26 : 0.42))
+        Math.max(
+          v.driftSlip ?? 0,
+          Math.abs(v.slipAngle ?? 0) / (isBike ? 0.34 : 0.56),
+          this.activeSpinMode !== 'none' ? 1.0 : 0
+        )
       );
-      this.stats.isDrifting = activeSlipIntensity > 0.26 && forwardSpeed > 5.0;
-      // Continuous realistic tire screech synced smoothly to slip angle & speed
-      gameAudio.updateTireDriftSound(activeSlipIntensity, speedKmh, isBike);
+      const showingDrift =
+        (activeSlipIntensity > 0.24 && (forwardSpeed > 4.0 || isDonutNow || this.activeSpinMode !== 'none')) ||
+        this.driftCalloutTimer > 0;
+      this.stats.isDrifting = showingDrift;
+      if (this.activeSpinMode === '360') {
+        this.stats.driftLabel = '360° DRIFT SPIN';
+      } else if (this.activeSpinMode === 'jturn') {
+        this.stats.driftLabel = '180° J-TURN';
+      } else if (this.driftCalloutTimer > 0 && this.driftCalloutText) {
+        this.stats.driftLabel = this.driftCalloutText;
+      } else if (isDonutNow) {
+        this.stats.driftLabel = 'DONUT BURNOUT';
+      } else if (Math.abs(v.slipAngle ?? 0) > (isBike ? 0.30 : 0.48)) {
+        this.stats.driftLabel = 'DEEP DRIFT';
+      } else if (showingDrift) {
+        this.stats.driftLabel = 'POWER DRIFT';
+      } else {
+        this.stats.driftLabel = '';
+      }
+
+      // Continuous realistic tire screech synced smoothly to slip angle, donuts & 360° spins
+      const screechSpeedKmh = isDonutNow ? Math.max(speedKmh, 58) : speedKmh;
+      gameAudio.updateTireDriftSound(activeSlipIntensity, screechSpeedKmh, isBike);
     } else {
       v.slipAngle = 0;
+      v.spinAngle = 0;
       v.driftSlip = 0;
+      this.activeSpinMode = 'none';
       this.driftDirection = 0;
       this.driftDuration = 0;
       this.stats.isDrifting = false;
+      this.stats.driftLabel = '';
       gameAudio.updateTireDriftSound(0, 0, false);
     }
 
-    // Articulate front wheels / bike fork with authentic automatic drift counter-steer!
-    const counterSteerOffset = !isBoat ? -(v.slipAngle ?? 0) * (isBike ? 0.65 : 0.92) : 0;
+    // Articulate front wheels / bike fork with authentic automatic drift counter-steer (stays locked cleanly inside wheel arches!)
+    const counterSteerOffset =
+      !isBoat
+        ? this.activeSpinMode !== 'none'
+          ? -this.spinDir * 0.52
+          : -(v.slipAngle ?? 0) * (isBike ? 0.68 : 0.90)
+        : 0;
     const visualFrontSteer = THREE.MathUtils.clamp(v.steerAngle + counterSteerOffset, -0.62, 0.62);
     if (v.frontLeftSteerPivot) v.frontLeftSteerPivot.rotation.y = visualFrontSteer;
     if (v.frontRightSteerPivot) v.frontRightSteerPivot.rotation.y = visualFrontSteer;
     if (v.forkPivot) v.forkPivot.rotation.y = visualFrontSteer * 0.72;
 
-    // Smooth non-linear yaw heading steering (silky micro-taps + sweeping controllable drift arcs)
-    if (Math.abs(v.speed) > 0.12) {
+    // Smooth non-linear yaw heading steering (disabled during 360°/J-turn/donut overrides so trajectories stay rock-steady!)
+    if (Math.abs(v.speed) > 0.12 && this.activeSpinMode === 'none' && !isDonutNow) {
       const lowSpeedRamp = Math.min(1.0, Math.abs(v.speed) / 2.8);
       const turnMultiplier = v.speed >= 0 ? 1 : -1;
       const steerNorm = THREE.MathUtils.clamp((v.steerAngle ?? 0) / Math.max(0.01, maxLock), -1, 1);
       const curvedSteer = Math.sign(steerNorm) * Math.pow(Math.abs(steerNorm), 1.2) * maxLock;
-      const slipBias = !isBoat ? (v.slipAngle ?? 0) * 0.42 : 0;
+      const slipBias = !isBoat ? (v.slipAngle ?? 0) * 0.36 : 0;
       const turnEffect = isBoat
         ? (speedRatio * 0.65 + 0.42)
-        : (1.0 + (v.driftSlip ?? 0) * 0.28) * (0.68 + speedRatio * 0.34);
+        : (1.0 + (v.driftSlip ?? 0) * 0.30) * (0.68 + speedRatio * 0.34);
       v.heading += (curvedSteer * v.turnSpeed * turnEffect + slipBias) * lowSpeedRamp * turnMultiplier * delta;
     }
 
@@ -1615,8 +1962,8 @@ export class PlayerController {
         this.particleSystem.emitBoatWake(wakeX, waveH, wakeZ, Math.round(2 + speedRatio * 4));
       }
     } else if (isBike) {
-      // Kawasaki Ninja Superbike Inward Cornering Lean + Aggressive Powerslide Tail-Out Angle!
-      const slipLeanBoost = -(v.slipAngle ?? 0) * 0.72;
+      // Kawasaki Ninja Superbike Inward Cornering Lean + Wheelie (Yaw drift & 360° spin stay on v.group!)
+      const slipLeanBoost = -(v.slipAngle ?? 0) * 0.62;
       const targetLean = THREE.MathUtils.clamp(
         -(v.steerAngle / Math.max(0.01, maxLock)) * Math.min(1.0, Math.abs(v.speed) / 10.0) * 0.56 + slipLeanBoost,
         -0.72,
@@ -1624,44 +1971,55 @@ export class PlayerController {
       );
       v.leanAngle = THREE.MathUtils.damp(v.leanAngle ?? 0, targetLean, 9.5, delta);
       v.bodyGroup.rotation.order = 'YXZ';
-      v.bodyGroup.rotation.y = v.slipAngle ?? 0;
+      v.bodyGroup.rotation.y = 0; // Keep yaw on v.group so chassis, wheels & rider remain 100% locked!
       v.bodyGroup.rotation.z = v.leanAngle;
 
       // Wheelie Mechanics (lifts front wheel smoothly on WHEEL/Shift boost or hard low-speed launch)
       const wheelieTarget =
-        boostActive && v.speed > 1.5 && v.speed < 42 && (v.driftSlip ?? 0) < 0.25
+        boostActive && v.speed > 1.5 && v.speed < 42 && (v.driftSlip ?? 0) < 0.25 && this.activeSpinMode === 'none'
           ? 0.38
-          : effectiveThrottle && v.speed > 1.0 && v.speed < 10 && (v.driftSlip ?? 0) < 0.25
+          : effectiveThrottle && v.speed > 1.0 && v.speed < 10 && (v.driftSlip ?? 0) < 0.25 && this.activeSpinMode === 'none'
           ? 0.16
           : 0;
       v.wheelieAngle = THREE.MathUtils.damp(v.wheelieAngle ?? 0, wheelieTarget, 6.5, delta);
       v.bodyGroup.rotation.x = -v.wheelieAngle;
     } else {
-      // Car Suspension (Dive/Squat Pitch, Outward Centrifugal Roll, Drift Tail-Out Yaw & Tire Vibration)
-      const driftSquat = (v.driftSlip ?? 0) * -0.025;
+      // Car Suspension (Dive/Squat Pitch, Outward Centrifugal Roll & Tire Vibration)
+      // CRITICAL FIX: bodyGroup.rotation.y MUST stay 0! Drift yaw & 360° spin are applied on v.group so ALL 4 wheels stay 100% inside their wheel arches!
+      const driftSquat = (v.driftSlip ?? 0) * -0.028;
       const pitchTarget = THREE.MathUtils.clamp(-accelCurrent * 0.0035 + driftSquat, -0.11, 0.085);
       v.suspensionPitch = THREE.MathUtils.damp(v.suspensionPitch ?? 0, pitchTarget, 10.0, delta);
-      // Pronounced weight-transfer roll during sideways drifts
-      const driftRoll = (v.slipAngle ?? 0) * 0.24;
+      // Pronounced weight-transfer roll during sideways drifts & 360° spins
+      const spinRoll = this.activeSpinMode !== 'none' ? this.spinDir * 0.14 : 0;
+      const driftRoll = (v.slipAngle ?? 0) * 0.22 + spinRoll;
       const rollTarget = THREE.MathUtils.clamp(
         Math.sin(v.steerAngle) * (Math.abs(v.speed) / v.maxSpeed) * 0.12 + driftRoll,
-        -0.19,
-        0.19
+        -0.21,
+        0.21
       );
       v.suspensionRoll = THREE.MathUtils.damp(v.suspensionRoll ?? 0, rollTarget, 8.5, delta);
-      const driftRipple = (v.driftSlip ?? 0) > 0.25 ? Math.sin(performance.now() * 0.045) * 0.012 * (v.driftSlip ?? 0) : 0;
+      const driftRipple = (v.driftSlip ?? 0) > 0.25 ? Math.sin(performance.now() * 0.048) * 0.012 * (v.driftSlip ?? 0) : 0;
 
       if (v.bodyGroup) {
         v.bodyGroup.rotation.order = 'YXZ';
-        v.bodyGroup.rotation.y = v.slipAngle ?? 0;
+        v.bodyGroup.rotation.y = 0;
         v.bodyGroup.rotation.x = v.suspensionPitch + driftRipple;
         v.bodyGroup.rotation.z = v.suspensionRoll;
       }
     }
 
-    // 6. Kinematic Position Integration (True Lateral Velocity Drift Arc!)
-    // Travel vector lags slightly behind nose heading during a drift so the vehicle genuinely slides sideways!
-    const moveHeading = !isBoat ? v.heading - (v.slipAngle ?? 0) * 0.52 : v.heading;
+    // Boost engine RPM dramatically during donuts & 360° burnout spins for roaring sound!
+    if (!isBoat && (isDonutNow || this.activeSpinMode !== 'none')) {
+      const targetBurnoutRpm = isBike ? 11800 : 6250;
+      v.rpm = Math.max(v.rpm, Math.round(targetBurnoutRpm + Math.sin(performance.now() * 0.03) * 450));
+      this.stats.rpm = v.rpm;
+    }
+
+    // 6. Kinematic Position Integration (True Lateral Velocity Drift Arc — stays straight during 360° spins!)
+    const moveHeading =
+      !isBoat && this.activeSpinMode === 'none'
+        ? v.heading - (v.slipAngle ?? 0) * (isDonutNow ? 0.65 : 0.48)
+        : v.heading;
     const forwardVx = Math.sin(moveHeading) * v.speed;
     const forwardVz = Math.cos(moveHeading) * v.speed;
 
@@ -1780,9 +2138,10 @@ export class PlayerController {
       v.speed *= 0.35;
     }
 
-    // 4-Wheel Terrain-Aligned Mountain Climbing & Descending Kinematics (Nose tilts UP climbing, levels at peak, tilts DOWN descending!)
-    const sinH = Math.sin(v.heading);
-    const cosH = Math.cos(v.heading);
+    // 4-Wheel Terrain-Aligned Mountain Climbing & Descending Kinematics (Uses true visualYaw so wheels hug hills even mid-drift/360°!)
+    const totalVisualYaw = v.heading + (v.slipAngle ?? 0) + (v.spinAngle ?? 0);
+    const sinH = Math.sin(totalVisualYaw);
+    const cosH = Math.cos(totalVisualYaw);
     const halfWheelbase = isBike ? 0.85 : 1.55;
     const halfTrack = isBike ? 0.28 : 0.92;
 
@@ -1808,62 +2167,146 @@ export class PlayerController {
 
     // Realistic mountain hill-climb gravity (slight pull going uphill, crisp acceleration going downhill)
     const uphillSine = Math.sin(-v.terrainPitch);
-    if (Math.abs(uphillSine) > 0.04 && (Math.abs(v.speed) > 0.25 || throttle || brake)) {
+    if (Math.abs(uphillSine) > 0.04 && (Math.abs(v.speed) > 0.25 || throttle || brake) && this.activeSpinMode === 'none') {
       v.speed -= uphillSine * 6.8 * delta;
     }
 
-    // Apply full terrain-aligned YXZ orientation so ALL 4 tires hug mountain slopes cleanly
+    // Apply full terrain-aligned YXZ orientation with drift slipAngle & 360° spinAngle on v.group so ALL wheels & body move as ONE rigid unit!
     v.position.y = avgWheelY + (isBike ? 0.08 : 0.15);
     v.group.position.copy(v.position);
     v.group.rotation.order = 'YXZ';
-    v.group.rotation.set(v.terrainPitch, v.heading, v.terrainRoll);
+    v.group.rotation.set(v.terrainPitch, totalVisualYaw, v.terrainRoll);
 
-    // Keep bike rider seamlessly aligned with bike powerslide slip angle, pitch & inward lean
+    // Exact 2-Bone Analytical IK Rider Positioning & Handlebar Hand Grip on Kawasaki Ninja S2R!
     if (isBike) {
-      this.characterGroup.position.set(v.position.x, v.position.y + 0.05, v.position.z);
+      v.group.updateMatrixWorld(true);
+      // Lock rider seat anchor directly to Ninja saddle in bodyGroup space (survives hills, leans, wheelies & 360° spins!)
+      this.riderLocalPos.set(0, -0.22, -0.26).applyMatrix4(v.bodyGroup.matrixWorld);
+      this.characterGroup.position.copy(this.riderLocalPos);
       this.characterGroup.rotation.order = 'YXZ';
       this.characterGroup.rotation.set(
         v.terrainPitch + v.bodyGroup.rotation.x,
-        v.heading + (v.slipAngle ?? 0),
+        totalVisualYaw,
         v.terrainRoll + v.bodyGroup.rotation.z
       );
+
+      // Dynamic superbike tuck (deeper tuck at high speeds!)
+      const torsoPitch = THREE.MathUtils.lerp(0.60, 0.72, speedRatio);
+      this.chestGroup.rotation.set(torsoPitch, 0, 0);
+      this.headGroup.rotation.set(-torsoPitch * 0.80, (v.forkPivot?.rotation.y ?? 0) * 0.35, 0);
+
+      // Compute exact Left (-0.24) & Right (+0.24) clip-on handlebar grip coordinates in chestGroup local space!
+      const forkYaw = v.forkPivot ? v.forkPivot.rotation.y : 0;
+      const cosF = Math.cos(forkYaw);
+      const sinF = Math.sin(forkYaw);
+      const cosT = Math.cos(torsoPitch);
+      const sinT = Math.sin(torsoPitch);
+      const L1 = 0.38; // upper arm
+      const L2 = 0.36; // forearm + glove palm
+
+      const solveBikeArmIK = (
+        armGroup: THREE.Group,
+        elbowGroup: THREE.Group,
+        shoulderX: number,
+        gripLocalX: number
+      ) => {
+        // Grip in bodyGroup space (forkPivot at 0, 0.34, 0.85; grip inside forkPivot at gripLocalX, 0.67, -0.15)
+        const gx = gripLocalX * cosF + -0.15 * sinF;
+        const gy = 0.34 + 0.67;
+        const gz = 0.85 - gripLocalX * sinF + -0.15 * cosF;
+
+        // Transform grip into characterGroup -> chestGroup (origin at 0, -0.22+1.0=0.78, -0.26; rotated by torsoPitch)
+        const cy0 = gy - 0.78;
+        const cz0 = gz + 0.26;
+        const cy = cy0 * cosT + cz0 * sinT;
+        const cz = -cy0 * sinT + cz0 * cosT;
+
+        const dx = gx - shoulderX;
+        const dy = cy - 0.70;
+        const dz = cz;
+        const rawDist = Math.hypot(dx, dy, dz);
+        const dist = THREE.MathUtils.clamp(rawDist, 0.24, L1 + L2 - 0.015);
+
+        const ux = dx / Math.max(0.001, rawDist);
+        const uy = dy / Math.max(0.001, rawDist);
+        const uz = dz / Math.max(0.001, rawDist);
+
+        // 2-bone law of cosines for natural athletic elbow drop & exact palm placement on grip
+        const cosAlpha = THREE.MathUtils.clamp((L1 * L1 + dist * dist - L2 * L2) / (2 * L1 * dist), -1, 1);
+        const alpha = Math.acos(cosAlpha);
+        const cosBeta = THREE.MathUtils.clamp((L1 * L1 + L2 * L2 - dist * dist) / (2 * L1 * L2), -1, 1);
+        const elbowFlex = Math.PI - Math.acos(cosBeta);
+
+        const baseRx = Math.atan2(-uz, -uy);
+        const rz = Math.asin(THREE.MathUtils.clamp(ux, -0.92, 0.92));
+
+        armGroup.rotation.set(baseRx + alpha * 0.85, 0, rz);
+        elbowGroup.rotation.set(-elbowFlex, 0, 0);
+      };
+
+      solveBikeArmIK(this.leftArmGroup, this.leftForearm, -0.46, -0.24);
+      solveBikeArmIK(this.rightArmGroup, this.rightForearm, 0.46, 0.24);
+
+      // Athletic tucked superbike legs gripping the tank & rearset footpegs
+      this.leftLegGroup.rotation.set(-0.84, 0, -0.14);
+      this.rightLegGroup.rotation.set(-0.84, 0, 0.14);
+      this.leftCalf.rotation.set(1.22, 0, 0);
+      this.rightCalf.rotation.set(1.22, 0, 0);
     }
 
-    // Spin wheels according to true linear velocity (extra rear spin during powerslides!)
-    const wheelSpinFactor = 2.5 * (1 + (v.driftSlip ?? 0) * 0.55);
-    v.wheels.forEach(wheel => {
-      wheel.rotation.x += v.speed * delta * wheelSpinFactor;
+    // Spin wheels accurately: rear drive wheels light up faster during drifts/donuts/360° spins while front wheels roll smoothly with forward velocity!
+    const slipCos = Math.cos(Math.min(Math.PI * 0.45, Math.abs(v.slipAngle ?? 0)));
+    const frontRollSpeed = this.activeSpinMode !== 'none' ? v.speed * 0.45 : v.speed * Math.max(0.25, slipCos);
+    const rearSpinSpeed = isDonutNow
+      ? 22.0
+      : this.activeSpinMode !== 'none'
+      ? Math.max(18.0, Math.abs(v.speed) * 1.35) * (v.speed >= 0 ? 1 : -1)
+      : v.speed * (1 + (v.driftSlip ?? 0) * (effectiveThrottle ? 0.85 : 0.25));
+
+    v.wheels.forEach((wheel, idx) => {
+      // Bike wheels: [0]=rear, [1]=front. Car/Rover wheels: [0,1]=front, [2,3]=rear.
+      const isRearWheel = isBike ? idx === 0 : idx >= 2;
+      const wheelLinearSpeed = isRearWheel ? rearSpinSpeed : frontRollSpeed;
+      wheel.rotation.x += wheelLinearSpeed * delta * 2.55;
     });
 
     // 8. Rich Drift Visual FX: Asphalt Tire Skid Marks, Billowing Directional Smoke, Drift Sparks & Exhaust Flames
     if (this.particleSystem) {
-      const visualYaw = v.heading + (v.slipAngle ?? 0);
+      const visualYaw = totalVisualYaw;
       const sinV = Math.sin(visualYaw);
       const cosV = Math.cos(visualYaw);
       const sinMove = Math.sin(moveHeading);
       const cosMove = Math.cos(moveHeading);
       const activeSlip = Math.min(
         1.0,
-        Math.max(v.driftSlip ?? 0, Math.abs(v.slipAngle ?? 0) / (isBike ? 0.26 : 0.42))
+        Math.max(
+          v.driftSlip ?? 0,
+          Math.abs(v.slipAngle ?? 0) / (isBike ? 0.30 : 0.48),
+          this.activeSpinMode !== 'none' || isDonutNow ? 1.0 : 0
+        )
       );
 
-      if (activeSlip > 0.22 && Math.abs(v.speed) > 4.5) {
+      if (activeSlip > 0.20 && (Math.abs(v.speed) > 3.5 || isDonutNow || this.activeSpinMode !== 'none')) {
         // Compute directional smoke drift velocity flowing smoothly outward behind rear fenders
-        const outSign = Math.sign(v.slipAngle || this.driftDirection || 1);
-        const smokeVx = -sinMove * Math.min(8, Math.abs(v.speed) * 0.22) - cosV * outSign * 1.9;
-        const smokeVz = -cosMove * Math.min(8, Math.abs(v.speed) * 0.22) + sinV * outSign * 1.9;
+        const outSign = Math.sign(v.slipAngle || this.driftDirection || this.spinDir || 1);
+        const smokeVx = -sinMove * Math.min(8, Math.abs(v.speed) * 0.22) - cosV * outSign * (isDonutNow ? 2.6 : 1.9);
+        const smokeVz = -cosMove * Math.min(8, Math.abs(v.speed) * 0.22) + sinV * outSign * (isDonutNow ? 2.6 : 1.9);
 
-        this.skidMarkAccum += Math.abs(v.speed) * delta;
-        const stampSkid = this.skidMarkAccum >= 0.42;
+        const skidRateSpeed = isDonutNow ? 12.0 : Math.max(6.0, Math.abs(v.speed));
+        this.skidMarkAccum += skidRateSpeed * delta;
+        const stampSkid = this.skidMarkAccum >= 0.36;
         if (stampSkid) this.skidMarkAccum = 0;
+
+        // Skid mark tangent aligns with travel direction (or tangential wheel sweep during donuts/360°!)
+        const skidYaw = isDonutNow || this.activeSpinMode !== 'none' ? visualYaw : moveHeading;
 
         if (isBike) {
           const rearX = v.position.x - sinV * 0.85;
           const rearZ = v.position.z - cosV * 0.85;
           const rearY = this.sampleGroundHeight(rearX, rearZ);
-          this.particleSystem.emitTireSmoke(rearX, rearY, rearZ, activeSlip > 0.6 ? 2 : 1, smokeVx, smokeVz, activeSlip * 0.9);
+          this.particleSystem.emitTireSmoke(rearX, rearY, rearZ, activeSlip > 0.6 ? 2 : 1, smokeVx, smokeVz, activeSlip * 0.95);
           if (stampSkid) {
-            this.particleSystem.emitSkidMark(rearX, rearY, rearZ, moveHeading, 0.72, 0.20, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
+            this.particleSystem.emitSkidMark(rearX, rearY, rearZ, skidYaw, 0.72, 0.20, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
           }
         } else {
           const rearDist = 1.38;
@@ -1875,18 +2318,18 @@ export class PlayerController {
           const leftY = this.sampleGroundHeight(leftRearX, leftRearZ);
           const rightY = this.sampleGroundHeight(rightRearX, rightRearZ);
 
-          const puffsPerWheel = activeSlip > 0.65 ? 2 : 1;
+          const puffsPerWheel = isDonutNow || this.activeSpinMode !== 'none' ? 3 : (activeSlip > 0.65 ? 2 : 1);
           this.particleSystem.emitTireSmoke(leftRearX, leftY, leftRearZ, puffsPerWheel, smokeVx, smokeVz, activeSlip);
           this.particleSystem.emitTireSmoke(rightRearX, rightY, rightRearZ, puffsPerWheel, smokeVx, smokeVz, activeSlip);
 
           if (stampSkid) {
-            const markLen = Math.min(1.4, Math.max(0.55, Math.abs(v.speed) * 0.045));
-            this.particleSystem.emitSkidMark(leftRearX, leftY, leftRearZ, moveHeading, markLen, 0.28, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
-            this.particleSystem.emitSkidMark(rightRearX, rightY, rightRearZ, moveHeading, markLen, 0.28, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
+            const markLen = isDonutNow ? 0.62 : Math.min(1.4, Math.max(0.55, Math.abs(v.speed) * 0.045));
+            this.particleSystem.emitSkidMark(leftRearX, leftY, leftRearZ, skidYaw, markLen, 0.28, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
+            this.particleSystem.emitSkidMark(rightRearX, rightY, rightRearZ, skidYaw, markLen, 0.28, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
           }
 
-          // Subtle hot sparks kicking off asphalt on deep high-speed powerslides
-          if (activeSlip > 0.78 && speedKmh > 95 && Math.random() < delta * 14) {
+          // Subtle hot sparks kicking off asphalt on deep high-speed powerslides & 360° spins
+          if ((activeSlip > 0.75 && speedKmh > 85 || this.activeSpinMode === '360') && Math.random() < delta * 18) {
             const sparkX = outSign > 0 ? rightRearX : leftRearX;
             const sparkZ = outSign > 0 ? rightRearZ : leftRearZ;
             this.particleSystem.emitCollisionSparks(sparkX, Math.min(leftY, rightY), sparkZ, 2);
@@ -2070,14 +2513,22 @@ export class PlayerController {
           );
         }
         this.activeVehicle.slipAngle = 0;
+        this.activeVehicle.spinAngle = 0;
         this.activeVehicle.driftSlip = 0;
         if (this.activeVehicle.bodyGroup) {
           this.activeVehicle.bodyGroup.rotation.y = 0;
         }
+        this.activeVehicle.group.rotation.y = this.activeVehicle.heading;
         this.characterGroup.position.copy(this.playerPosition);
       }
+      this.activeSpinMode = 'none';
       this.driftDirection = 0;
       this.driftDuration = 0;
+      this.driftChainCount = 0;
+      this.driftChainTimer = 0;
+      this.spinCompletedCount = 0;
+      this.driftCalloutText = '';
+      this.driftCalloutTimer = 0;
       this.wasBoostActive = false;
       this.resetCharacterPose();
       this.inVehicle = false;
@@ -2085,6 +2536,7 @@ export class PlayerController {
       this.stats.inVehicle = false;
       this.stats.vehicleType = 'none';
       this.stats.isDrifting = false;
+      this.stats.driftLabel = '';
       // Immediately cut vehicle engine & tire skid sound the instant player exits the vehicle
       gameAudio.stopVehicleEngine();
       gameAudio.playDoorSlam();

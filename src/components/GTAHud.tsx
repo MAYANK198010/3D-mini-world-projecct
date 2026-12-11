@@ -4,7 +4,8 @@
  */
 
 import React from 'react';
-import { PlayerStats, ControlMode } from '../types';
+import { PlayerStats, ControlMode, CharacterSkinId } from '../types';
+import { CHARACTER_ROSTER } from '../game/characterAssets';
 import {
   Star,
   Car,
@@ -18,6 +19,7 @@ import {
   Smartphone,
   Map as MapIcon,
   Camera,
+  User,
 } from 'lucide-react';
 
 interface GTAHudProps {
@@ -26,6 +28,8 @@ interface GTAHudProps {
   controlMode: ControlMode;
   detectedPlatform: ControlMode;
   isPortrait: boolean;
+  activeCharacter: CharacterSkinId;
+  onCycleCharacter: () => void;
   onChangeControlMode: (mode: ControlMode) => void;
   onToggleMute: () => void;
   onToggleWantedLevel: () => void;
@@ -42,6 +46,8 @@ export const GTAHud: React.FC<GTAHudProps> = ({
   controlMode,
   detectedPlatform,
   isPortrait,
+  activeCharacter,
+  onCycleCharacter,
   onChangeControlMode,
   onToggleMute,
   onToggleWantedLevel,
@@ -52,6 +58,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
   onExitGame,
 }) => {
   const isMobile = controlMode === 'mobile';
+  const activeHeroMeta = CHARACTER_ROSTER.find((c) => c.id === activeCharacter) ?? CHARACTER_ROSTER[0];
 
   return (
     <div
@@ -157,8 +164,8 @@ export const GTAHud: React.FC<GTAHudProps> = ({
             )}
 
             {stats.isDrifting && (
-              <div className="bg-amber-500 text-slate-950 font-black text-[10px] px-2.5 py-0.5 rounded-md uppercase tracking-widest shadow">
-                DRIFT
+              <div className="bg-amber-500 text-slate-950 font-black text-[10px] px-3 py-0.5 rounded-md uppercase tracking-widest shadow-[0_0_14px_rgba(245,158,11,0.75)] whitespace-nowrap">
+                {stats.driftLabel || 'DRIFT'}
               </div>
             )}
 
@@ -217,6 +224,16 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                 title="Cycle Camera View"
               >
                 <Camera className="w-4 h-4" />
+              </button>
+
+              {/* Switch 3D Hero Character Icon Button */}
+              <button
+                type="button"
+                onClick={onCycleCharacter}
+                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
+                title={`Hero: ${activeHeroMeta.name} — Tap to switch character`}
+              >
+                <User className="w-4 h-4" style={{ color: activeHeroMeta.accentColor }} />
               </button>
 
               {/* GPS Map Icon Button */}
@@ -360,6 +377,16 @@ export const GTAHud: React.FC<GTAHudProps> = ({
 
               <button
                 type="button"
+                onClick={onCycleCharacter}
+                className="h-8 px-2.5 rounded bg-black/75 border border-slate-800 text-[11px] font-bold text-slate-300 hover:text-white transition-colors flex items-center gap-1.5 cursor-pointer"
+                title={`Active Hero: ${activeHeroMeta.name} — Click or press [U] to switch`}
+              >
+                <User className="w-3.5 h-3.5" style={{ color: activeHeroMeta.accentColor }} />
+                <span>{activeHeroMeta.shortName.toUpperCase()} [U]</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={onCycleCamera}
                 className="h-8 px-2.5 rounded bg-black/75 border border-slate-800 text-[11px] font-bold text-slate-300 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
                 title="Cycle Camera View [V]"
@@ -417,8 +444,8 @@ export const GTAHud: React.FC<GTAHudProps> = ({
               )}
 
               {stats.isDrifting && (
-                <div className="bg-amber-500 text-slate-950 font-black text-[11px] px-3 py-0.5 rounded tracking-widest uppercase shadow-[0_0_15px_#f59e0b] animate-pulse">
-                  POWER SLIDE DRIFT
+                <div className="bg-amber-500 text-slate-950 font-black text-[11px] px-3 py-0.5 rounded tracking-widest uppercase shadow-[0_0_15px_#f59e0b] animate-pulse whitespace-nowrap">
+                  {stats.driftLabel || 'POWER DRIFT'}
                 </div>
               )}
 
@@ -637,8 +664,8 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">A/D</kbd> Steer</span>
                     {stats.vehicleType !== 'boat' && (
                       <>
-                        <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SHIFT</kbd> {stats.vehicleType === 'bike' ? 'Wheelie' : 'M-Boost'}</span>
-                        <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SPACE</kbd> Drift</span>
+                        <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SHIFT</kbd> {stats.vehicleType === 'bike' ? 'Wheelie / 360°' : 'M-Boost / 360°'}</span>
+                        <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SPACE</kbd> Drift / Donut / J-Turn</span>
                       </>
                     )}
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">V</kbd> Cam</span>
@@ -657,6 +684,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                   </kbd> Look
                 </span>
                 <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">F</kbd> Vehicle</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">U</kbd> Hero</span>
                 <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">T</kbd> Day/Night</span>
                 <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">V</kbd> Cam</span>
                 <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">M</kbd> Map</span>
