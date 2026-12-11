@@ -230,6 +230,20 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
               OCEAN PIER
             </text>
 
+            {/* Wano Coastal Dojo Sanctuary (South-East Highlands: x=82, z=122 -> SVG ~705, 805) */}
+            <rect x="678" y="782" width="54" height="46" rx="6" fill="#451a1a" stroke="#ef4444" strokeWidth="2" />
+            <text x="705" y="844" textAnchor="middle" fill="#fca5a5" fontSize="12" fontWeight="bold">
+              WANO DOJO
+            </text>
+
+            {/* Mount Chiliad Tactical Airbase & ATV Stunt Park (North-East: x=118, z=-136 -> SVG ~795, 160) */}
+            <rect x="760" y="132" width="70" height="56" rx="6" fill="#1e293b" stroke="#f59e0b" strokeWidth="2" />
+            <circle cx="810" cy="156" r="13" fill="#0f172a" stroke="#facc15" strokeWidth="2" />
+            <text x="810" y="160" textAnchor="middle" fill="#facc15" fontSize="11" fontWeight="black">H</text>
+            <text x="795" y="204" textAnchor="middle" fill="#fde68a" fontSize="11" fontWeight="bold">
+              CHILIAD AIRBASE &amp; ATV
+            </text>
+
             {/* GPS Waypoint Route Trail */}
             {wpMap && (
               <>

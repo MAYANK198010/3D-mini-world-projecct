@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 
-type ParticleType = 'smoke' | 'spark' | 'dust' | 'flame';
+type ParticleType = 'smoke' | 'spark' | 'dust' | 'flame' | 'bubble';
 
 interface Particle {
   x: number;
@@ -296,6 +296,58 @@ export class ParticleSystem {
     }
   }
 
+  // Emit crisp sea splash spray & surface foam droplets for swimming strokes & dive entries
+  public emitWaterSplash(x: number, y: number, z: number, count: number = 4, intensity: number = 1.0) {
+    for (let i = 0; i < count; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const horiz = (0.6 + Math.random() * 1.4) * intensity;
+      const startSize = (0.28 + Math.random() * 0.32) * (0.7 + intensity * 0.35);
+      this.pushParticle({
+        x: x + (Math.random() - 0.5) * 0.45,
+        y: y + 0.05,
+        z: z + (Math.random() - 0.5) * 0.45,
+        vx: Math.cos(angle) * horiz,
+        vy: (1.1 + Math.random() * 1.6) * intensity,
+        vz: Math.sin(angle) * horiz,
+        r: 0.86,
+        g: 0.97,
+        b: 1.0,
+        size: startSize,
+        initialSize: startSize,
+        alpha: 0.78,
+        maxAlpha: 0.78,
+        life: 0,
+        maxLife: 0.55 + Math.random() * 0.32,
+        type: 'spark',
+      });
+    }
+  }
+
+  // Emit shimmering rising air bubbles while diving & swimming underwater
+  public emitUnderwaterBubbles(x: number, y: number, z: number, count: number = 3) {
+    for (let i = 0; i < count; i++) {
+      const startSize = 0.14 + Math.random() * 0.18;
+      this.pushParticle({
+        x: x + (Math.random() - 0.5) * 0.38,
+        y: y + (Math.random() - 0.5) * 0.22,
+        z: z + (Math.random() - 0.5) * 0.38,
+        vx: (Math.random() - 0.5) * 0.35,
+        vy: 0.95 + Math.random() * 0.85,
+        vz: (Math.random() - 0.5) * 0.35,
+        r: 0.72,
+        g: 0.95,
+        b: 1.0,
+        size: startSize,
+        initialSize: startSize,
+        alpha: 0.68,
+        maxAlpha: 0.68,
+        life: 0,
+        maxLife: 1.2 + Math.random() * 0.9,
+        type: 'bubble',
+      });
+    }
+  }
+
   public update(delta: number) {
     const posAttr = this.geometry.attributes.position as THREE.BufferAttribute;
     const colAttr = this.geometry.attributes.aColor as THREE.BufferAttribute;
@@ -338,6 +390,12 @@ export class ParticleSystem {
         p.vy -= 14.0 * delta;
         p.size = p.initialSize * (1.0 - progress * 0.55);
         p.alpha = p.maxAlpha * (1.0 - progress);
+      } else if (p.type === 'bubble') {
+        // Rising buoyant underwater air bubbles gently wobble as they ascend toward the surface
+        p.vx += Math.sin(p.life * 9.0 + p.z) * 0.4 * delta;
+        p.vz += Math.cos(p.life * 8.5 + p.x) * 0.4 * delta;
+        p.size = p.initialSize * (1.0 + progress * 0.55);
+        p.alpha = p.maxAlpha * (1.0 - progress * progress);
       } else {
         p.vy *= Math.max(0, 1.0 - delta * 2.5);
         p.size = p.initialSize * (1.0 + progress * 1.6);

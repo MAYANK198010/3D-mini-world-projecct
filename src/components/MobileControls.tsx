@@ -463,6 +463,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     onKeyChangeRef.current('KeyD', false);
     onKeyChangeRef.current('KeyQ', false);
     onKeyChangeRef.current('KeyE', false);
+    onKeyChangeRef.current('KeyC', false);
     onKeyChangeRef.current('Space', false);
     onKeyChangeRef.current('ShiftLeft', false);
     if (stats.inVehicle) {
@@ -470,6 +471,14 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
       onSprintToggleRef.current(false);
     }
   }, [stats.inVehicle, stats.vehicleType]);
+
+  // Cleanly release Dive / Surface keys when stepping back onto dry land
+  useEffect(() => {
+    if (!stats.isSwimming) {
+      onKeyChangeRef.current('KeyC', false);
+      onKeyChangeRef.current('Space', false);
+    }
+  }, [stats.isSwimming]);
 
   const handleSafeEnterExit = () => {
     const now = performance.now();
@@ -480,6 +489,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
 
   const isHelo = stats.inVehicle && stats.vehicleType === 'helicopter';
   const isDriving = stats.inVehicle && !isHelo;
+  const isSwimming = !stats.inVehicle && Boolean(stats.isSwimming);
   const isBoat = stats.vehicleType === 'boat';
   const isBike = stats.vehicleType === 'bike';
 
@@ -511,9 +521,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             }}
           />
         ) : (
-          /* 360° Analog Virtual Joystick for On-Foot Movement & Helicopter Cyclic */
+          /* 360° Analog Virtual Joystick for On-Foot, Swimming/Diving & Helicopter Cyclic */
           <VirtualJoystick
-            label={isHelo ? 'CYCLIC' : 'MOVE'}
+            label={isHelo ? 'CYCLIC' : isSwimming ? 'SWIM' : 'MOVE'}
             compact={isPortrait}
             onChange={onJoystickChange}
           />
@@ -681,6 +691,79 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 >
                   <ChevronDown className="w-5 h-5" />
                   <span className="text-[9px] font-black -mt-0.5">DOWN</span>
+                </HoldTouchButton>
+              </div>
+            </div>
+          </div>
+        ) : isSwimming ? (
+          /* SEA SWIMMING & UNDERWATER DIVING CONTROLS: Contextual Board + Fast Swim + Surface Up + Dive Down */
+          <div className="flex flex-col items-end gap-2.5">
+            {stats.nearVehiclePrompt && (
+              <button
+                type="button"
+                data-touch-control="true"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  handleSafeEnterExit();
+                }}
+                className="touch-none select-none h-11 px-4 rounded-2xl bg-sky-600/95 active:scale-95 border-2 border-sky-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_18px_rgba(56,189,248,0.45)]"
+              >
+                <Car className="w-4 h-4" />
+                <span>BOARD</span>
+              </button>
+            )}
+
+            <div className="flex items-end gap-2.5">
+              {/* Fast Swim Toggle */}
+              <button
+                type="button"
+                data-touch-control="true"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  const next = !sprintLocked;
+                  setSprintLocked(next);
+                  onSprintToggle(next);
+                }}
+                className={`touch-none select-none ${
+                  isPortrait ? 'w-[54px] h-[54px]' : 'w-[62px] h-[62px]'
+                } rounded-full backdrop-blur-md border-2 font-black text-[10px] tracking-wider uppercase flex flex-col items-center justify-center shadow-xl active:scale-95 transition-colors ${
+                  sprintLocked
+                    ? 'bg-cyan-400 border-white text-slate-950 shadow-[0_0_20px_rgba(34,211,238,0.65)]'
+                    : 'bg-slate-950/70 border-cyan-400/50 text-cyan-200'
+                }`}
+              >
+                <Zap className="w-4 h-4" />
+                <span>FAST</span>
+              </button>
+
+              {/* Stacked Surface Up & Dive Down Buttons */}
+              <div className="flex flex-col gap-2">
+                <HoldTouchButton
+                  ariaLabel="Swim Up or Surface"
+                  onHoldChange={(active) => onKeyChange('Space', active)}
+                  className={`${
+                    isPortrait ? 'w-[68px] h-[52px]' : 'w-[76px] h-[58px]'
+                  } rounded-2xl bg-gradient-to-b from-cyan-400 to-teal-600 border-2 border-cyan-100/80 text-white shadow-xl`}
+                  activeClassName="!from-cyan-300 !to-teal-500 !border-white !text-slate-950 shadow-[0_0_22px_rgba(34,211,238,0.75)]"
+                >
+                  <ChevronUp className="w-5 h-5 stroke-[2.6]" />
+                  <span className="text-[10px] font-black tracking-wider uppercase -mt-0.5">UP</span>
+                </HoldTouchButton>
+
+                <HoldTouchButton
+                  ariaLabel="Dive Underwater"
+                  onHoldChange={(active) => onKeyChange('KeyC', active)}
+                  className={`${
+                    isPortrait ? 'w-[68px] h-[52px]' : 'w-[76px] h-[58px]'
+                  } rounded-2xl bg-gradient-to-b from-blue-600 to-indigo-800 border-2 border-sky-300/75 text-white shadow-xl`}
+                  activeClassName="!from-sky-500 !to-blue-700 !border-white shadow-[0_0_22px_rgba(56,189,248,0.75)]"
+                >
+                  <ChevronDown className="w-5 h-5 stroke-[2.6]" />
+                  <span className="text-[10px] font-black tracking-wider uppercase -mt-0.5">DIVE</span>
                 </HoldTouchButton>
               </div>
             </div>

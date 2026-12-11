@@ -210,6 +210,14 @@ export function buildNPCWorkSystem(
   buildBenchWithSeats(worldGroup, colliders, seats, 'track_west', 'track', 248.5, trBench1Y, 21.5, Math.PI * 0.5, woodMat, steelMat);
   buildBenchWithSeats(worldGroup, colliders, seats, 'track_east', 'track', 271.5, trBench2Y, 21.5, -Math.PI * 0.5, woodMat, steelMat);
 
+  // Wano Coastal Dojo Sanctuary Zen Courtyard Benches
+  buildBenchWithSeats(worldGroup, colliders, seats, 'wano_west', 'wano', 72.5, 4.2, 117.5, Math.PI * 0.5, woodMat, steelMat);
+  buildBenchWithSeats(worldGroup, colliders, seats, 'wano_east', 'wano', 91.5, 4.2, 117.5, -Math.PI * 0.5, woodMat, steelMat);
+
+  // Mount Chiliad Tactical Airbase & ATV Park Overlook Benches
+  buildBenchWithSeats(worldGroup, colliders, seats, 'airbase_north', 'airbase', 107.5, 3.6, -128.5, Math.PI * 0.5, woodMat, steelMat);
+  buildBenchWithSeats(worldGroup, colliders, seats, 'airbase_south', 'airbase', 112.5, 3.6, -145.5, 0, woodMat, steelMat);
+
   // 2. Define District Activity Zones (Walk/Run Waypoints + Role Work Stations)
   const zones = new Map<string, NPCZoneBounds>();
   const addZone = (z: NPCZoneBounds) => zones.set(z.id, z);
@@ -339,6 +347,51 @@ export function buildNPCWorkSystem(
     ],
   });
 
+  // Wano Coastal Dojo & Vermilion Torii Sanctuary Zone
+  addZone({
+    id: 'wano',
+    minX: 66.5,
+    maxX: 97.5,
+    minZ: 108.5,
+    maxZ: 135.5,
+    fixedY: 4.2,
+    waypoints: [
+      { x: 82.0, z: 111.5 },
+      { x: 75.5, z: 114.5 },
+      { x: 88.5, z: 114.5 },
+      { x: 74.5, z: 121.5 },
+      { x: 89.5, z: 121.5 },
+      { x: 82.0, z: 119.0 },
+    ],
+    workSpots: [
+      { x: 82.0, z: 116.0, yaw: 0, variant: 2 },             // Sword stance / martial warmup before Dojo
+      { x: 76.5, z: 112.5, yaw: Math.PI * 0.2, variant: 1 }, // Torii Gate lookout
+      { x: 87.5, z: 120.5, yaw: -Math.PI * 0.4, variant: 0 }, // Inspect Zen stone lantern
+    ],
+  });
+
+  // Mount Chiliad Tactical Airbase & Off-Road ATV Park Zone
+  addZone({
+    id: 'airbase',
+    minX: 98.0,
+    maxX: 136.0,
+    minZ: -151.0,
+    maxZ: -119.0,
+    fixedY: 3.6,
+    waypoints: [
+      { x: 104.5, z: -124.5 },
+      { x: 112.0, z: -126.5 },
+      { x: 112.5, z: -136.0 },
+      { x: 111.0, z: -144.0 },
+      { x: 122.0, z: -124.5 },
+    ],
+    workSpots: [
+      { x: 113.5, z: -138.0, yaw: Math.PI * 0.5, variant: 1 },  // Kamov Ka-60 Helipad tactical guard
+      { x: 104.0, z: -124.0, yaw: -Math.PI * 0.5, variant: 0 }, // Yamaha Raptor ATV inspection
+      { x: 110.5, z: -147.0, yaw: 0, variant: 1 },              // Radar tower comms check
+    ],
+  });
+
   const sampleZoneY = (zone: NPCZoneBounds, x: number, z: number): number => {
     return zone.fixedY !== undefined ? zone.fixedY : getTerrainElevation(x, z);
   };
@@ -352,11 +405,12 @@ export function buildNPCWorkSystem(
     initialJob: NPCJobType;
     canWave?: boolean;
   }> = [
-    // Safehouse Estate (4 lively NPCs immediately visible when spawning!)
+    // Safehouse Estate (5 lively NPCs immediately visible when spawning — including Wano Kimono Luffy!)
     { modelId: 'soldier', zoneId: 'safehouse', x: 13.0, z: 73.5, initialJob: 'walk' },
     { modelId: 'soldier', zoneId: 'safehouse', x: 1.5, z: 67.5, initialJob: 'work' },
     { modelId: 'maxim', zoneId: 'safehouse', x: 22.8, z: 58.6, initialJob: 'sit' },
     { modelId: 'luffy', zoneId: 'safehouse', x: 5.2, z: 55.0, initialJob: 'run', canWave: true },
+    { modelId: 'luffy_wano', zoneId: 'safehouse', x: 19.5, z: 65.0, initialJob: 'walk', canWave: true },
 
     // Ocean Marina Pier (3 lively NPCs strolling, jogging, sitting & waving by the Superyacht!)
     { modelId: 'luffy', zoneId: 'marina', x: -77.0, z: 41.0, initialJob: 'work', canWave: true },
@@ -364,7 +418,7 @@ export function buildNPCWorkSystem(
     { modelId: 'soldier', zoneId: 'marina', x: -78.0, z: 56.0, initialJob: 'walk' },
 
     // Safehouse Private Boat Dock (1 Pirate Lookout)
-    { modelId: 'luffy', zoneId: 'dock', x: -70.0, z: 84.5, initialJob: 'walk', canWave: true },
+    { modelId: 'luffy_wano', zoneId: 'dock', x: -70.0, z: 84.5, initialJob: 'walk', canWave: true },
 
     // Inclusive Sensory Park (3 joggers, strollers & bench relaxers)
     { modelId: 'maxim', zoneId: 'park', x: -24.0, z: 21.5, initialJob: 'run' },
@@ -379,6 +433,16 @@ export function buildNPCWorkSystem(
     { modelId: 'maxim', zoneId: 'track', x: 251.5, z: 17.5, initialJob: 'work' },
     { modelId: 'soldier', zoneId: 'track', x: 269.0, z: 18.0, initialJob: 'walk' },
     { modelId: 'luffy', zoneId: 'track', x: 250.0, z: 22.0, initialJob: 'sit', canWave: true },
+
+    // Wano Coastal Dojo & Torii Sanctuary (3 NPCs — Wano Samurai Luffy dojo masters & trainee)
+    { modelId: 'luffy_wano', zoneId: 'wano', x: 82.0, z: 116.0, initialJob: 'work', canWave: true },
+    { modelId: 'luffy_wano', zoneId: 'wano', x: 74.0, z: 118.0, initialJob: 'sit', canWave: true },
+    { modelId: 'maxim', zoneId: 'wano', x: 88.0, z: 115.0, initialJob: 'run' },
+
+    // Mount Chiliad Tactical Airbase & Off-Road ATV Park (3 NPCs — Ka-60 guards & Raptor mechanic)
+    { modelId: 'soldier', zoneId: 'airbase', x: 113.5, z: -138.0, initialJob: 'work' },
+    { modelId: 'soldier', zoneId: 'airbase', x: 111.5, z: -144.0, initialJob: 'walk' },
+    { modelId: 'maxim', zoneId: 'airbase', x: 104.0, z: -124.5, initialJob: 'work' },
   ];
 
   const npcs: AutonomousNPC[] = [];
@@ -615,9 +679,34 @@ export function buildNPCWorkSystem(
           while (yawDiff < -Math.PI) yawDiff += Math.PI * 2;
           npc.yaw += yawDiff * Math.min(1, dt * (npc.isRunningJob ? 9.5 : 6.8));
 
-          const nextX = THREE.MathUtils.clamp(npc.position.x + Math.sin(npc.yaw) * npc.speed * dt, zone.minX, zone.maxX);
-          const nextZ = THREE.MathUtils.clamp(npc.position.z + Math.cos(npc.yaw) * npc.speed * dt, zone.minZ, zone.maxZ);
+          let nextX = THREE.MathUtils.clamp(npc.position.x + Math.sin(npc.yaw) * npc.speed * dt, zone.minX, zone.maxX);
+          let nextZ = THREE.MathUtils.clamp(npc.position.z + Math.cos(npc.yaw) * npc.speed * dt, zone.minZ, zone.maxZ);
           const curY = npc.position.y;
+          const npcRadius = 0.46;
+
+          // Solid obstacle collision resolution against trees, benches, boulders & walls
+          for (let pass = 0; pass < 2; pass++) {
+            for (let c = 0; c < colliders.length; c++) {
+              const box = colliders[c];
+              if (curY + 0.18 >= box.max.y || curY + 1.75 <= box.min.y) continue;
+              const minX = box.min.x - npcRadius;
+              const maxX = box.max.x + npcRadius;
+              const minZ = box.min.z - npcRadius;
+              const maxZ = box.max.z + npcRadius;
+              if (nextX >= minX && nextX <= maxX && nextZ >= minZ && nextZ <= maxZ) {
+                const pL = Math.abs(nextX - minX);
+                const pR = Math.abs(maxX - nextX);
+                const pT = Math.abs(nextZ - minZ);
+                const pB = Math.abs(maxZ - nextZ);
+                const m = Math.min(pL, pR, pT, pB);
+                if (m === pL) nextX = minX;
+                else if (m === pR) nextX = maxX;
+                else if (m === pT) nextZ = minZ;
+                else nextZ = maxZ;
+              }
+            }
+          }
+
           const nextY = sampleZoneY(zone, nextX, nextZ);
 
           npc.position.set(nextX, THREE.MathUtils.damp(curY, nextY, 14, dt), nextZ);

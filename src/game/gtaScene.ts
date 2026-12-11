@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { buildGTAWorld, WorldProps } from './worldGenerator';
+import { buildGTAWorld, WorldProps, getWaveHeight } from './worldGenerator';
 import { PlayerController } from './playerController';
 import { PlayerStats, GameMode, ControlMode } from '../types';
 import { ParticleSystem } from './particles';
@@ -678,38 +678,71 @@ export class GTAScene {
     this.sunLight.target.position.set(snapX, focus.y, snapZ);
     this.sunLight.position.set(snapX + this.sunOffset.x, focus.y + this.sunOffset.y, snapZ + this.sunOffset.z);
 
-    // Apply Lighting, Environment & Atmospheric Fog
-    this.sunLight.color.copy(this.tmpLightColor);
-    this.sunLight.intensity = lightIntensity;
-    this.hemiLight.color.copy(this.tmpHemiSky);
-    this.hemiLight.groundColor.copy(this.tmpHemiGround);
-    this.hemiLight.intensity = hemiIntensity;
-    this.renderer.toneMappingExposure = exposure;
-    (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = envIntensity;
+    // Underwater Camera Atmosphere (rich turquoise ocean fog, caustic tint, depth darkening)
+    const camWaveY = getWaveHeight(this.camera.position.x, this.camera.position.z, elapsedTime);
+    const camSubmersion = camWaveY - this.camera.position.y;
+    const isCamUnderwater = camSubmersion > 0.04;
 
-    this.bgColor.copy(this.tmpFog);
-    const fog = this.scene.fog as THREE.FogExp2 | null;
-    if (fog) {
-      fog.color.copy(this.tmpFog);
-      fog.density = fogDensity;
+    if (isCamUnderwater) {
+      const depthDark = THREE.MathUtils.clamp(camSubmersion / 10.0, 0, 0.72);
+      const dayFactor = THREE.MathUtils.clamp(0.32 + ambientLevel * 0.68, 0.25, 1.0);
+      const uwR = THREE.MathUtils.lerp(0.025, 0.008, depthDark) * dayFactor;
+      const uwG = THREE.MathUtils.lerp(0.28, 0.10, depthDark) * dayFactor;
+      const uwB = THREE.MathUtils.lerp(0.42, 0.20, depthDark) * dayFactor;
+
+      this.tmpFog.setRGB(uwR, uwG, uwB);
+      this.bgColor.setRGB(uwR, uwG, uwB);
+      this.sunLight.color.setRGB(0.45 * dayFactor, 0.88 * dayFactor, 1.0 * dayFactor);
+      this.sunLight.intensity = lightIntensity * (0.68 - depthDark * 0.28);
+      this.hemiLight.color.setRGB(0.22 * dayFactor, 0.72 * dayFactor, 0.85 * dayFactor);
+      this.hemiLight.groundColor.setRGB(0.03 * dayFactor, 0.14 * dayFactor, 0.22 * dayFactor);
+      this.hemiLight.intensity = Math.max(0.55, hemiIntensity * 0.95);
+      this.renderer.toneMappingExposure = exposure * 0.94;
+      (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = envIntensity * 0.45;
+
+      const fog = this.scene.fog as THREE.FogExp2 | null;
+      if (fog) {
+        fog.color.copy(this.tmpFog);
+        fog.density = 0.038 + depthDark * 0.024;
+      }
+
+      this.skyDome.visible = false;
+      this.starField.visible = false;
+    } else {
+      // Apply Above-Water Lighting, Environment & Atmospheric Fog
+      this.sunLight.color.copy(this.tmpLightColor);
+      this.sunLight.intensity = lightIntensity;
+      this.hemiLight.color.copy(this.tmpHemiSky);
+      this.hemiLight.groundColor.copy(this.tmpHemiGround);
+      this.hemiLight.intensity = hemiIntensity;
+      this.renderer.toneMappingExposure = exposure;
+      (this.scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = envIntensity;
+
+      this.bgColor.copy(this.tmpFog);
+      const fog = this.scene.fog as THREE.FogExp2 | null;
+      if (fog) {
+        fog.color.copy(this.tmpFog);
+        fog.density = fogDensity;
+      }
+
+      // Keep Sky Dome & Starfield locked to Camera position
+      this.skyDome.visible = true;
+      this.skyDome.position.copy(this.camera.position);
+      this.starField.position.copy(this.camera.position);
+      this.skyUniforms.uZenithColor.value.copy(this.tmpZenith);
+      this.skyUniforms.uHorizonColor.value.copy(this.tmpHorizon);
+      this.skyUniforms.uFogColor.value.copy(this.tmpFog);
+      this.skyUniforms.uSunGlowColor.value.copy(this.tmpSunGlow);
+      this.skyUniforms.uSunDir.value.copy(this.sunDir);
+      this.skyUniforms.uMoonDir.value.copy(this.moonDir);
+      this.skyUniforms.uTime.value = elapsedTime;
+      this.skyUniforms.uDayAmount.value = ambientLevel;
+
+      // Fade night starfield smoothly during twilight & night
+      const starOpacity = THREE.MathUtils.clamp((0.38 - ambientLevel) / 0.24, 0, 0.92);
+      this.starMat.opacity = starOpacity;
+      this.starField.visible = starOpacity > 0.02;
     }
-
-    // Keep Sky Dome & Starfield locked to Camera position
-    this.skyDome.position.copy(this.camera.position);
-    this.starField.position.copy(this.camera.position);
-    this.skyUniforms.uZenithColor.value.copy(this.tmpZenith);
-    this.skyUniforms.uHorizonColor.value.copy(this.tmpHorizon);
-    this.skyUniforms.uFogColor.value.copy(this.tmpFog);
-    this.skyUniforms.uSunGlowColor.value.copy(this.tmpSunGlow);
-    this.skyUniforms.uSunDir.value.copy(this.sunDir);
-    this.skyUniforms.uMoonDir.value.copy(this.moonDir);
-    this.skyUniforms.uTime.value = elapsedTime;
-    this.skyUniforms.uDayAmount.value = ambientLevel;
-
-    // Fade night starfield smoothly during twilight & night
-    const starOpacity = THREE.MathUtils.clamp((0.38 - ambientLevel) / 0.24, 0, 0.92);
-    this.starMat.opacity = starOpacity;
-    this.starField.visible = starOpacity > 0.02;
 
     // Sync Ocean Water Shader with live Sun/Moon, Sky Reflections & Fog
     this.world.updateSeaAtmosphere?.(

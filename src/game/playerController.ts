@@ -43,7 +43,14 @@ export class PlayerController {
   private activeCharacterRequest: CharacterSkinId = 'luffy';
   private avatarElapsedTime: number = 0;
   private currentSlopeLean: number = 0;
-  private isCurrentlySwimming: boolean = false;
+  public isCurrentlySwimming: boolean = false;
+  public isUnderwater: boolean = false;
+  private swimPoseMode: 'float' | 'swim' | 'dive' = 'float';
+  private swimPitch: number = 0;
+  private swimStrokePhase: number = 0;
+  private verticalSwimVel: number = 0;
+  private swimSplashAccum: number = 0;
+  private oxygenLevel: number = 100;
   public onCharacterChange?: (skin: CharacterSkinId) => void;
   private chestGroup: THREE.Group;
   private headGroup: THREE.Group;
@@ -542,12 +549,12 @@ export class PlayerController {
     if (!inst || !inst.root.visible) return;
 
     const v = this.activeVehicle;
-    let mode: 'idle' | 'move' | 'jump' | 'swim' | 'bike' | 'pilot' = 'idle';
+    let mode: 'idle' | 'move' | 'jump' | 'float' | 'swim' | 'dive' | 'bike' | 'pilot' = 'idle';
     let speedRatio = 0;
     let steerAngle = 0;
 
     if (this.inVehicle && v) {
-      if (v.type === 'bike') {
+      if (v.type === 'bike' || v.type === 'atv') {
         mode = 'bike';
         speedRatio = Math.min(1, Math.abs(v.speed) / Math.max(1, v.maxSpeed));
         steerAngle = v.forkPivot ? v.forkPivot.rotation.y : v.steerAngle;
@@ -555,8 +562,9 @@ export class PlayerController {
         mode = 'pilot';
       }
     } else if (this.isCurrentlySwimming) {
-      mode = 'swim';
-      speedRatio = Math.min(1, this.currentSpeed / 6.6);
+      mode = this.swimPoseMode;
+      const swimSpeedMag = Math.hypot(this.currentSpeed, this.verticalSwimVel);
+      speedRatio = Math.min(1, swimSpeedMag / 8.0);
     } else if (this.isJumping) {
       mode = 'jump';
     } else if (this.currentSpeed > 0.12) {
@@ -573,10 +581,12 @@ export class PlayerController {
         time: this.avatarElapsedTime,
         walkCycle: this.walkCycle,
         speedRatio,
-        isSprinting: this.smoothRunBlend > 0.35,
+        isSprinting: this.isCurrentlySwimming ? this.isSprinting : this.smoothRunBlend > 0.35,
         slopeLean: this.currentSlopeLean,
         steerAngle,
         landingImpact: this.landingImpact,
+        swimPitch: this.swimPitch,
+        swimStrokePhase: this.swimStrokePhase,
       },
       delta
     );
@@ -1141,191 +1151,327 @@ export class PlayerController {
         slopeFactor = Math.min(1.25, 1.0 - slopeGrade * 0.35);
       }
 
-      // Fast, responsive sprint speeds (Sprint ~50 km/h, Jog ~24 km/h)
-      const baseSpeed = this.isSprinting ? 14.0 : 6.6;
-      const targetSpeed = baseSpeed * slopeFactor;
-      this.currentSpeed = THREE.MathUtils.damp(this.currentSpeed, targetSpeed, 35.0, delta);
+      // Fast, responsive speeds (Land: Sprint ~50 km/h, Jog ~24 km/h; Sea: Fast Swim ~29 km/h, Steady Swim ~17 km/h)
+      const baseSpeed = this.isCurrentlySwimming
+        ? (this.isSprinting ? 8.2 : 4.7)
+        : (this.isSprinting ? 14.0 : 6.6);
+      const targetSpeed = this.isCurrentlySwimming ? baseSpeed : baseSpeed * slopeFactor;
+      this.currentSpeed = THREE.MathUtils.damp(this.currentSpeed, targetSpeed, this.isCurrentlySwimming ? 11.0 : 35.0, delta);
     } else {
-      // Immediate crisp deceleration when keys are released (zero ice-skating)
-      this.currentSpeed = THREE.MathUtils.damp(this.currentSpeed, 0, 30.0, delta);
+      // Smooth water drag when swimming, crisp zero-skate stop on land
+      this.currentSpeed = THREE.MathUtils.damp(this.currentSpeed, 0, this.isCurrentlySwimming ? 6.5 : 30.0, delta);
       if (this.currentSpeed < 0.08) this.currentSpeed = 0;
     }
 
     if (this.currentSpeed > 0.08) {
       // MOVEMENT DIRECTION IS 100% MATHEMATICALLY LOCKED TO FACING DIRECTION!
-      // The character ALWAYS moves exactly where their body, chest, and face point
       const moveVx = Math.sin(this.playerHeading) * this.currentSpeed;
       const moveVz = Math.cos(this.playerHeading) * this.currentSpeed;
 
-      // Candidate new position
       const newX = this.playerPosition.x + moveVx * delta;
       const newZ = this.playerPosition.z + moveVz * delta;
 
-      // SOLID SLIDING COLLISION RESOLUTION
+      // SOLID SLIDING COLLISION RESOLUTION (Buildings, Trees, Boulders, Pier Foundations & Parked Vehicles)
       const resolved = this.resolveSolidCollision(newX, newZ, this.playerPosition.x, this.playerPosition.z, this.playerRadius);
-      this.playerPosition.x = resolved.x;
-      this.playerPosition.z = resolved.z;
+      const vehResolved = this.resolveVehicleCollisions(resolved.x, resolved.z, this.playerRadius, vehicles);
+      this.playerPosition.x = vehResolved.x;
+      this.playerPosition.z = vehResolved.z;
 
-      if (resolved.collided) {
-        this.currentSpeed *= 0.5;
+      if (resolved.collided || vehResolved.collided) {
+        this.currentSpeed *= 0.45;
       }
 
-      // Natural limb swing with mountain climbing / downhill bracing kinematics
-      const climbAheadX = this.playerPosition.x + Math.sin(this.playerHeading) * 0.9;
-      const climbAheadZ = this.playerPosition.z + Math.cos(this.playerHeading) * 0.9;
-      const climbBehindX = this.playerPosition.x - Math.sin(this.playerHeading) * 0.9;
-      const climbBehindZ = this.playerPosition.z - Math.cos(this.playerHeading) * 0.9;
-      const slopeAngle = Math.atan2(
-        this.sampleGroundHeight(climbAheadX, climbAheadZ) - this.sampleGroundHeight(climbBehindX, climbBehindZ),
-        1.8
-      );
-      const isClimbingUp = slopeAngle > 0.08;
-      const isDescending = slopeAngle < -0.08;
+      if (!this.isCurrentlySwimming) {
+        // Natural limb swing with mountain climbing / downhill bracing kinematics
+        const climbAheadX = this.playerPosition.x + Math.sin(this.playerHeading) * 0.9;
+        const climbAheadZ = this.playerPosition.z + Math.cos(this.playerHeading) * 0.9;
+        const climbBehindX = this.playerPosition.x - Math.sin(this.playerHeading) * 0.9;
+        const climbBehindZ = this.playerPosition.z - Math.cos(this.playerHeading) * 0.9;
+        const slopeAngle = Math.atan2(
+          this.sampleGroundHeight(climbAheadX, climbAheadZ) - this.sampleGroundHeight(climbBehindX, climbBehindZ),
+          1.8
+        );
+        const isClimbingUp = slopeAngle > 0.08;
+        const isDescending = slopeAngle < -0.08;
 
-      // Ground-speed locked stride cadence so boots & sandals plant naturally without skating!
-      const targetRunBlend = this.isSprinting
-        ? THREE.MathUtils.clamp((this.currentSpeed - 6.0) / 7.5, 0.55, 1.0)
-        : THREE.MathUtils.clamp((this.currentSpeed - 6.8) / 5.0, 0, 0.25);
-      this.smoothRunBlend = THREE.MathUtils.damp(this.smoothRunBlend, targetRunBlend, 10.0, delta);
+        const targetRunBlend = this.isSprinting
+          ? THREE.MathUtils.clamp((this.currentSpeed - 6.0) / 7.5, 0.55, 1.0)
+          : THREE.MathUtils.clamp((this.currentSpeed - 6.8) / 5.0, 0, 0.25);
+        this.smoothRunBlend = THREE.MathUtils.damp(this.smoothRunBlend, targetRunBlend, 10.0, delta);
 
-      const stridePerMeter = THREE.MathUtils.lerp(1.55, 1.08, this.smoothRunBlend) * (isClimbingUp ? 0.92 : (isDescending ? 1.08 : 1.0));
-      this.walkCycle += delta * this.currentSpeed * stridePerMeter;
+        const stridePerMeter = THREE.MathUtils.lerp(1.55, 1.08, this.smoothRunBlend) * (isClimbingUp ? 0.92 : (isDescending ? 1.08 : 1.0));
+        this.walkCycle += delta * this.currentSpeed * stridePerMeter;
 
-      const slopeLean = isClimbingUp
-        ? THREE.MathUtils.clamp(slopeAngle * 0.95, 0, 0.42)
-        : (isDescending ? THREE.MathUtils.clamp(slopeAngle * 0.55, -0.22, 0) : 0);
-      this.currentSlopeLean = slopeLean;
+        const slopeLean = isClimbingUp
+          ? THREE.MathUtils.clamp(slopeAngle * 0.95, 0, 0.42)
+          : (isDescending ? THREE.MathUtils.clamp(slopeAngle * 0.55, -0.22, 0) : 0);
+        this.currentSlopeLean = slopeLean;
 
-      // Full Biomechanical Human Gait applied to Classic Articulated Rig (Luffy, Maxim & Soldier use same gait in applyCharacterPose!)
-      const gait = computeHumanGait(
-        this.walkCycle,
-        this.smoothRunBlend,
-        slopeLean,
-        THREE.MathUtils.clamp(this.currentSpeed / 4.2, 0.25, 1.0)
-      );
-      const climbKneeLift = isClimbingUp ? Math.min(0.38, slopeAngle * 0.72) : 0;
+        // Full Biomechanical Human Gait applied to Classic Articulated Rig
+        const gait = computeHumanGait(
+          this.walkCycle,
+          this.smoothRunBlend,
+          slopeLean,
+          THREE.MathUtils.clamp(this.currentSpeed / 4.2, 0.25, 1.0)
+        );
+        const climbKneeLift = isClimbingUp ? Math.min(0.38, slopeAngle * 0.72) : 0;
 
-      this.leftLegGroup.rotation.set(gait.thighL - (gait.thighL < 0 ? climbKneeLift : 0), 0, 0.03);
-      this.rightLegGroup.rotation.set(gait.thighR - (gait.thighR < 0 ? climbKneeLift : 0), 0, -0.03);
-      this.leftCalf.rotation.set(gait.kneeL + climbKneeLift * 0.45, 0, 0);
-      this.rightCalf.rotation.set(gait.kneeR + climbKneeLift * 0.45, 0, 0);
+        this.leftLegGroup.rotation.set(gait.thighL - (gait.thighL < 0 ? climbKneeLift : 0), 0, 0.03);
+        this.rightLegGroup.rotation.set(gait.thighR - (gait.thighR < 0 ? climbKneeLift : 0), 0, -0.03);
+        this.leftCalf.rotation.set(gait.kneeL + climbKneeLift * 0.45, 0, 0);
+        this.rightCalf.rotation.set(gait.kneeR + climbKneeLift * 0.45, 0, 0);
 
-      // Counter-swinging arms with natural phase-lagged elbow flexion
-      this.leftArmGroup.rotation.set(-gait.armL, 0, 0.05 + this.smoothRunBlend * 0.06);
-      this.rightArmGroup.rotation.set(-gait.armR, 0, -(0.05 + this.smoothRunBlend * 0.06));
-      this.leftForearm.rotation.set(-gait.elbowL, 0, 0);
-      this.rightForearm.rotation.set(-gait.elbowR, 0, 0);
+        this.leftArmGroup.rotation.set(-gait.armL, 0, 0.05 + this.smoothRunBlend * 0.06);
+        this.rightArmGroup.rotation.set(-gait.armR, 0, -(0.05 + this.smoothRunBlend * 0.06));
+        this.leftForearm.rotation.set(-gait.elbowL, 0, 0);
+        this.rightForearm.rotation.set(-gait.elbowR, 0, 0);
 
-      // Realistic torso forward drive, counter-twist & stabilized head gaze
-      this.chestGroup.rotation.set(
-        THREE.MathUtils.damp(this.chestGroup.rotation.x, gait.spinePitch, 14.0, delta),
-        THREE.MathUtils.damp(this.chestGroup.rotation.y, gait.chestYaw, 14.0, delta),
-        THREE.MathUtils.damp(this.chestGroup.rotation.z, gait.chestRoll, 14.0, delta)
-      );
-      this.headGroup.rotation.set(
-        THREE.MathUtils.damp(this.headGroup.rotation.x, gait.headPitch, 14.0, delta),
-        THREE.MathUtils.damp(this.headGroup.rotation.y, gait.headYaw, 14.0, delta),
-        0
-      );
-      this.headGroup.position.y = 0.85 + Math.max(0, gait.hipBobY) * 0.45;
-      this.chestGroup.position.y = 1.0 + gait.hipBobY;
-      this.leftLegGroup.position.y = 0.95 + gait.hipBobY * 0.75;
-      this.rightLegGroup.position.y = 0.95 + gait.hipBobY * 0.75;
+        this.chestGroup.rotation.set(
+          THREE.MathUtils.damp(this.chestGroup.rotation.x, gait.spinePitch, 14.0, delta),
+          THREE.MathUtils.damp(this.chestGroup.rotation.y, gait.chestYaw, 14.0, delta),
+          THREE.MathUtils.damp(this.chestGroup.rotation.z, gait.chestRoll, 14.0, delta)
+        );
+        this.headGroup.rotation.set(
+          THREE.MathUtils.damp(this.headGroup.rotation.x, gait.headPitch, 14.0, delta),
+          THREE.MathUtils.damp(this.headGroup.rotation.y, gait.headYaw, 14.0, delta),
+          0
+        );
+        this.headGroup.position.y = 0.85 + Math.max(0, gait.hipBobY) * 0.45;
+        this.chestGroup.position.y = 1.0 + gait.hipBobY;
+        this.leftLegGroup.position.y = 0.95 + gait.hipBobY * 0.75;
+        this.rightLegGroup.position.y = 0.95 + gait.hipBobY * 0.75;
 
-      // Footstep audio and dust particles synced to real stride cadence
-      this.footstepTimer += delta * this.currentSpeed * stridePerMeter / Math.PI;
-      if (this.footstepTimer >= 1.0) {
-        this.footstepTimer = 0;
-        gameAudio.playFootstep(this.isSprinting);
-        if (this.isSprinting && this.particleSystem) {
-          this.particleSystem.emitFootstepDust(this.playerPosition.x, this.playerPosition.y, this.playerPosition.z);
+        this.footstepTimer += delta * this.currentSpeed * stridePerMeter / Math.PI;
+        if (this.footstepTimer >= 1.0) {
+          this.footstepTimer = 0;
+          gameAudio.playFootstep(this.isSprinting);
+          if (this.isSprinting && this.particleSystem) {
+            this.particleSystem.emitFootstepDust(this.playerPosition.x, this.playerPosition.y, this.playerPosition.z);
+          }
         }
       }
 
       this.stats.speedKmh = Math.round(this.currentSpeed * 3.6);
     } else {
-      // Idle Breathing & Resting Rig
+      // Idle Breathing & Resting Rig on land
       this.idleTime += delta * 2.2;
       this.smoothRunBlend = THREE.MathUtils.damp(this.smoothRunBlend, 0, 12, delta);
-      const breath = Math.sin(this.idleTime) * 0.02;
-      this.chestGroup.scale.set(1.0 + breath * 0.5, 1.0 + breath, 1.0 + breath * 0.5);
+      if (!this.isCurrentlySwimming) {
+        const breath = Math.sin(this.idleTime) * 0.02;
+        this.chestGroup.scale.set(1.0 + breath * 0.5, 1.0 + breath, 1.0 + breath * 0.5);
 
-      this.characterGroup.rotation.z = THREE.MathUtils.damp(this.characterGroup.rotation.z, 0, 14, delta);
-      this.chestGroup.rotation.x = THREE.MathUtils.damp(this.chestGroup.rotation.x, 0, 14, delta);
-      this.chestGroup.rotation.y = THREE.MathUtils.damp(this.chestGroup.rotation.y, 0, 14, delta);
-      this.chestGroup.rotation.z = THREE.MathUtils.damp(this.chestGroup.rotation.z, 0, 14, delta);
-      this.headGroup.rotation.x = THREE.MathUtils.damp(this.headGroup.rotation.x, 0, 14, delta);
-      this.headGroup.rotation.y = THREE.MathUtils.damp(this.headGroup.rotation.y, 0, 14, delta);
-      this.leftLegGroup.rotation.x = THREE.MathUtils.damp(this.leftLegGroup.rotation.x, 0, 14, delta);
-      this.rightLegGroup.rotation.x = THREE.MathUtils.damp(this.rightLegGroup.rotation.x, 0, 14, delta);
-      this.leftCalf.rotation.x = THREE.MathUtils.damp(this.leftCalf.rotation.x, 0, 14, delta);
-      this.rightCalf.rotation.x = THREE.MathUtils.damp(this.rightCalf.rotation.x, 0, 14, delta);
-      this.leftArmGroup.rotation.x = THREE.MathUtils.damp(this.leftArmGroup.rotation.x, -0.05, 14, delta);
-      this.rightArmGroup.rotation.x = THREE.MathUtils.damp(this.rightArmGroup.rotation.x, -0.05, 14, delta);
-      this.leftArmGroup.rotation.z = THREE.MathUtils.damp(this.leftArmGroup.rotation.z, 0.04, 14, delta);
-      this.rightArmGroup.rotation.z = THREE.MathUtils.damp(this.rightArmGroup.rotation.z, -0.04, 14, delta);
-      this.leftForearm.rotation.x = THREE.MathUtils.damp(this.leftForearm.rotation.x, -0.18, 14, delta);
-      this.rightForearm.rotation.x = THREE.MathUtils.damp(this.rightForearm.rotation.x, -0.18, 14, delta);
-      this.headGroup.position.y = THREE.MathUtils.damp(this.headGroup.position.y, 0.85, 14, delta);
-      this.chestGroup.position.y = THREE.MathUtils.damp(this.chestGroup.position.y, 1.0, 14, delta);
-      this.leftLegGroup.position.y = THREE.MathUtils.damp(this.leftLegGroup.position.y, 0.95, 14, delta);
-      this.rightLegGroup.position.y = THREE.MathUtils.damp(this.rightLegGroup.position.y, 0.95, 14, delta);
+        this.characterGroup.rotation.z = THREE.MathUtils.damp(this.characterGroup.rotation.z, 0, 14, delta);
+        this.chestGroup.rotation.x = THREE.MathUtils.damp(this.chestGroup.rotation.x, 0, 14, delta);
+        this.chestGroup.rotation.y = THREE.MathUtils.damp(this.chestGroup.rotation.y, 0, 14, delta);
+        this.chestGroup.rotation.z = THREE.MathUtils.damp(this.chestGroup.rotation.z, 0, 14, delta);
+        this.headGroup.rotation.x = THREE.MathUtils.damp(this.headGroup.rotation.x, 0, 14, delta);
+        this.headGroup.rotation.y = THREE.MathUtils.damp(this.headGroup.rotation.y, 0, 14, delta);
+        this.leftLegGroup.rotation.x = THREE.MathUtils.damp(this.leftLegGroup.rotation.x, 0, 14, delta);
+        this.rightLegGroup.rotation.x = THREE.MathUtils.damp(this.rightLegGroup.rotation.x, 0, 14, delta);
+        this.leftCalf.rotation.x = THREE.MathUtils.damp(this.leftCalf.rotation.x, 0, 14, delta);
+        this.rightCalf.rotation.x = THREE.MathUtils.damp(this.rightCalf.rotation.x, 0, 14, delta);
+        this.leftArmGroup.rotation.x = THREE.MathUtils.damp(this.leftArmGroup.rotation.x, -0.05, 14, delta);
+        this.rightArmGroup.rotation.x = THREE.MathUtils.damp(this.rightArmGroup.rotation.x, -0.05, 14, delta);
+        this.leftArmGroup.rotation.z = THREE.MathUtils.damp(this.leftArmGroup.rotation.z, 0.04, 14, delta);
+        this.rightArmGroup.rotation.z = THREE.MathUtils.damp(this.rightArmGroup.rotation.z, -0.04, 14, delta);
+        this.leftForearm.rotation.x = THREE.MathUtils.damp(this.leftForearm.rotation.x, -0.18, 14, delta);
+        this.rightForearm.rotation.x = THREE.MathUtils.damp(this.rightForearm.rotation.x, -0.18, 14, delta);
+        this.headGroup.position.y = THREE.MathUtils.damp(this.headGroup.position.y, 0.85, 14, delta);
+        this.chestGroup.position.y = THREE.MathUtils.damp(this.chestGroup.position.y, 1.0, 14, delta);
+        this.leftLegGroup.position.y = THREE.MathUtils.damp(this.leftLegGroup.position.y, 0.95, 14, delta);
+        this.rightLegGroup.position.y = THREE.MathUtils.damp(this.rightLegGroup.position.y, 0.95, 14, delta);
+      }
 
       this.currentSlopeLean = 0;
       this.stats.speedKmh = 0;
     }
 
-    // Step-Up & Stair Smoothing or Gravity
+    // Step-Up, Solid Ground Floor, Sea Floating, Surface Swimming & Underwater Diving!
     const sampleY = this.sampleGroundHeight(this.playerPosition.x, this.playerPosition.z);
     const timeSec = performance.now() * 0.001;
     const waveY = getWaveHeight(this.playerPosition.x, this.playerPosition.z, timeSec);
-    // If player enters deep ocean water without a pier or deck surface, tread water / swim
-    const isSwimming = sampleY < -0.4;
+    const waterDepthAvailable = waveY - sampleY;
+
+    // Enter swimming/floating once water is waist-deep (>0.82m) and player is not standing on a dry pier/deck
+    const wasSwimming = this.isCurrentlySwimming;
+    const isSwimming = waterDepthAvailable > 0.82 && sampleY < waveY - 0.55;
     this.isCurrentlySwimming = isSwimming;
-    const groundY = isSwimming ? (waveY - 0.75) : sampleY;
 
-    if (this.isJumping && !isSwimming) {
-      this.playerVelocity.y -= 22.0 * delta; // Realistic GTA Gravity
-      this.playerPosition.y += this.playerVelocity.y * delta;
+    if (isSwimming) {
+      this.isJumping = false;
+      this.playerVelocity.y = 0;
+      this.landingImpact = 0;
 
-      if (this.playerPosition.y <= groundY) {
-        this.playerPosition.y = groundY;
-        this.landingImpact = Math.min(1.0, Math.abs(this.playerVelocity.y) / 12.0);
-        this.playerVelocity.y = 0;
-        this.isJumping = false;
-        gameAudio.playFootstep(true);
-        if (this.particleSystem) {
-          this.particleSystem.emitFootstepDust(this.playerPosition.x, groundY, this.playerPosition.z);
+      // Dive-in entry splash when jumping/walking into the sea
+      if (!wasSwimming && this.particleSystem) {
+        this.particleSystem.emitWaterSplash(this.playerPosition.x, waveY, this.playerPosition.z, 14, 1.45);
+      }
+
+      const diveHeld = Boolean(this.keys['KeyC'] || this.keys['ControlLeft'] || this.keys['ControlRight'] || this.keys['KeyQ']);
+      const surfaceHeld = Boolean(this.keys['Space'] || this.keys['KeyE']);
+
+      const isMovingHoriz = this.currentSpeed > 0.25;
+      const surfaceFloatY = waveY - (isMovingHoriz ? 1.12 : 1.38);
+      const seabedMinY = sampleY + 0.20;
+      const currentSubDepth = Math.max(0, surfaceFloatY - this.playerPosition.y);
+
+      // Vertical diving & surfacing hydrodynamics
+      let targetVertVel = 0;
+      if (diveHeld && waterDepthAvailable > 1.45) {
+        targetVertVel = this.isSprinting ? -5.4 : -3.8;
+      } else if (surfaceHeld) {
+        targetVertVel = this.isSprinting ? 5.6 : 4.2;
+      } else if (this.oxygenLevel <= 2 && currentSubDepth > 0.4) {
+        // Auto-buoyancy safety ascent if oxygen runs out underwater
+        targetVertVel = 3.2;
+      } else if (currentSubDepth < 0.72) {
+        // Natural surface buoyancy keeps floating / surface swimmers riding smoothly on the ocean waves!
+        targetVertVel = (surfaceFloatY - this.playerPosition.y) * 5.2;
+      } else {
+        // Neutral underwater buoyancy lets divers hover & cruise cleanly at any depth
+        targetVertVel = Math.sin(timeSec * 1.8) * 0.14;
+      }
+
+      this.verticalSwimVel = THREE.MathUtils.damp(this.verticalSwimVel, targetVertVel, 7.5, delta);
+      this.playerPosition.y += this.verticalSwimVel * delta;
+
+      // Clamp strictly between solid seabed floor and wave surface (never clip through seabed!)
+      if (this.playerPosition.y < seabedMinY) {
+        this.playerPosition.y = seabedMinY;
+        if (this.verticalSwimVel < 0) this.verticalSwimVel = 0;
+      }
+      if (this.playerPosition.y > surfaceFloatY + 0.14) {
+        this.playerPosition.y = surfaceFloatY + 0.14;
+        if (this.verticalSwimVel > 0) this.verticalSwimVel = 0;
+      }
+
+      // Determine aquatic sub-mode: underwater dive vs surface freestyle swim vs buoyant surface float
+      const depthBelowWaves = Math.max(0, waveY - (this.playerPosition.y + 1.25));
+      this.isUnderwater = depthBelowWaves > 0.45 || (diveHeld && waterDepthAvailable > 1.55);
+
+      if (this.isUnderwater) {
+        this.swimPoseMode = 'dive';
+        // Oxygen gradually depletes underwater (~3.2%/sec -> >30s dive time)
+        this.oxygenLevel = Math.max(0, this.oxygenLevel - delta * 3.2);
+      } else if (isMovingHoriz) {
+        this.swimPoseMode = 'swim';
+        this.oxygenLevel = Math.min(100, this.oxygenLevel + delta * 32.0);
+      } else {
+        this.swimPoseMode = 'float';
+        this.oxygenLevel = Math.min(100, this.oxygenLevel + delta * 36.0);
+      }
+
+      // Dynamic pitch matching dive / level swim / surface ascent
+      let targetSwimPitch = 0;
+      if (this.swimPoseMode === 'swim') {
+        targetSwimPitch = this.isSprinting ? 1.40 : 1.30;
+      } else if (this.swimPoseMode === 'dive') {
+        if (diveHeld) targetSwimPitch = 1.92;
+        else if (surfaceHeld) targetSwimPitch = 0.88;
+        else targetSwimPitch = isMovingHoriz ? 1.48 : 0.28;
+      } else {
+        targetSwimPitch = -0.14;
+      }
+      this.swimPitch = THREE.MathUtils.damp(this.swimPitch, targetSwimPitch, 7.5, delta);
+
+      // Advance continuous swimming stroke phase proportional to aquatic speed
+      const swimSpeedMag = Math.hypot(this.currentSpeed, Math.abs(this.verticalSwimVel));
+      const strokeRate = this.swimPoseMode === 'float'
+        ? 2.2
+        : (this.isSprinting ? 7.2 : 4.6) * THREE.MathUtils.clamp(swimSpeedMag / 4.2, 0.55, 1.35);
+      this.swimStrokePhase += delta * strokeRate;
+
+      // Water splash droplets (surface) & rising air bubbles (underwater)
+      this.swimSplashAccum += delta * (isMovingHoriz || diveHeld || surfaceHeld ? 1.0 : 0.35);
+      if (this.particleSystem && this.swimSplashAccum >= (this.isUnderwater ? 0.14 : 0.12)) {
+        this.swimSplashAccum = 0;
+        if (this.isUnderwater) {
+          this.particleSystem.emitUnderwaterBubbles(
+            this.playerPosition.x + Math.sin(this.playerHeading) * 0.4,
+            this.playerPosition.y + 1.0,
+            this.playerPosition.z + Math.cos(this.playerHeading) * 0.4,
+            this.isSprinting ? 3 : 2
+          );
+        } else if (isMovingHoriz || diveHeld) {
+          this.particleSystem.emitWaterSplash(
+            this.playerPosition.x,
+            waveY,
+            this.playerPosition.z,
+            this.isSprinting ? 4 : 2,
+            this.isSprinting ? 1.15 : 0.78
+          );
         }
       }
+
+      // Apply full aquatic animations to Classic Articulated Rig as well!
+      this.animateClassicRigAquatic(delta, timeSec);
+
+      // Sync aquatic stats for HUD & Mobile Controls
+      this.stats.isSwimming = true;
+      this.stats.isUnderwater = this.isUnderwater;
+      this.stats.swimState = this.swimPoseMode;
+      this.stats.waterDepth = Number(Math.max(0, waveY - (this.playerPosition.y + 1.15)).toFixed(1));
+      this.stats.oxygen = Math.round(this.oxygenLevel);
+      this.stats.speedKmh = Math.round(swimSpeedMag * 3.6);
     } else {
-      const heightDiff = groundY - this.playerPosition.y;
-      if (Math.abs(heightDiff) < (isSwimming ? 1.5 : 0.75)) {
-        this.playerPosition.y = THREE.MathUtils.damp(this.playerPosition.y, groundY, isSwimming ? 8.0 : 22.0, delta);
-      } else if (heightDiff < -0.75 && !isSwimming) {
-        this.isJumping = true;
-        this.playerVelocity.y = 0;
-      } else {
-        this.playerPosition.y = groundY;
+      // Back on solid dry land / pier / interior floor
+      if (wasSwimming) {
+        this.verticalSwimVel = 0;
+        this.isUnderwater = false;
+        this.swimPitch = 0;
+        this.classicRigGroup.rotation.set(0, 0, 0);
+        this.classicRigGroup.position.set(0, 0, 0);
       }
-    }
+      this.oxygenLevel = Math.min(100, this.oxygenLevel + delta * 45.0);
+      this.stats.isSwimming = false;
+      this.stats.isUnderwater = false;
+      this.stats.swimState = 'none';
+      this.stats.waterDepth = 0;
+      this.stats.oxygen = Math.round(this.oxygenLevel);
+      this.classicRigGroup.rotation.x = THREE.MathUtils.damp(this.classicRigGroup.rotation.x, 0, 14, delta);
+      this.classicRigGroup.rotation.z = THREE.MathUtils.damp(this.classicRigGroup.rotation.z, 0, 14, delta);
+      this.classicRigGroup.position.y = THREE.MathUtils.damp(this.classicRigGroup.position.y, 0, 14, delta);
 
-    // Landing Compression Recovery (additive so walking/running gait hip bob is preserved)
-    if (this.landingImpact > 0.01) {
-      this.landingImpact = THREE.MathUtils.damp(this.landingImpact, 0, 12.0, delta);
-      this.chestGroup.position.y -= this.landingImpact * 0.16;
-      this.leftLegGroup.position.y -= this.landingImpact * 0.10;
-      this.rightLegGroup.position.y -= this.landingImpact * 0.10;
-    } else {
-      this.landingImpact = 0;
-    }
+      const groundY = sampleY;
+      if (this.isJumping) {
+        this.playerVelocity.y -= 22.0 * delta; // Realistic GTA Gravity
+        this.playerPosition.y += this.playerVelocity.y * delta;
 
-    // Swimming posture and arm stroke when swimming in the ocean
-    if (isSwimming && this.currentSpeed > 0.1) {
-      this.chestGroup.rotation.x = 0.85;
-      const stroke = Math.sin(this.walkCycle * 0.8) * 0.8;
-      this.leftArmGroup.rotation.x = stroke;
-      this.rightArmGroup.rotation.x = -stroke;
+        if (this.playerPosition.y <= groundY) {
+          this.playerPosition.y = groundY;
+          this.landingImpact = Math.min(1.0, Math.abs(this.playerVelocity.y) / 12.0);
+          this.playerVelocity.y = 0;
+          this.isJumping = false;
+          gameAudio.playFootstep(true);
+          if (this.particleSystem) {
+            this.particleSystem.emitFootstepDust(this.playerPosition.x, groundY, this.playerPosition.z);
+          }
+        }
+      } else {
+        const heightDiff = groundY - this.playerPosition.y;
+        if (Math.abs(heightDiff) < 0.75) {
+          this.playerPosition.y = THREE.MathUtils.damp(this.playerPosition.y, groundY, 22.0, delta);
+        } else if (heightDiff < -0.75) {
+          this.isJumping = true;
+          this.playerVelocity.y = 0;
+        } else {
+          this.playerPosition.y = groundY;
+        }
+        // Strict solid ground floor clamp: never sink below terrain or floor slab
+        if (this.playerPosition.y < groundY) {
+          this.playerPosition.y = groundY;
+        }
+      }
+
+      // Landing Compression Recovery (additive so walking/running gait hip bob is preserved)
+      if (this.landingImpact > 0.01) {
+        this.landingImpact = THREE.MathUtils.damp(this.landingImpact, 0, 12.0, delta);
+        this.chestGroup.position.y -= this.landingImpact * 0.16;
+        this.leftLegGroup.position.y -= this.landingImpact * 0.10;
+        this.rightLegGroup.position.y -= this.landingImpact * 0.10;
+      } else {
+        this.landingImpact = 0;
+      }
     }
 
     // Invisible Coastal Perimeter Barrier (100m outside sea coastline around the entire city)
@@ -1337,6 +1483,99 @@ export class PlayerController {
 
     // Check nearby vehicle interaction proximity prompt
     this.checkForNearbyVehicle(vehicles);
+  }
+
+  // Realistic floating, surface freestyle swimming, and underwater diving kinematics for Classic Tactical Rig
+  private animateClassicRigAquatic(delta: number, timeSec: number) {
+    const phase = this.swimStrokePhase;
+    const isMoving = Math.hypot(this.currentSpeed, Math.abs(this.verticalSwimVel)) > 0.25;
+
+    if (this.swimPoseMode === 'float') {
+      const tread = timeSec * 2.55;
+      const scull = Math.sin(tread);
+      const kick = Math.sin(tread * 1.15);
+      this.classicRigGroup.position.y = THREE.MathUtils.damp(this.classicRigGroup.position.y, 0.06 + Math.sin(timeSec * 1.9) * 0.05, 10, delta);
+      this.classicRigGroup.rotation.x = THREE.MathUtils.damp(this.classicRigGroup.rotation.x, -0.14, 8, delta);
+      this.classicRigGroup.rotation.z = THREE.MathUtils.damp(this.classicRigGroup.rotation.z, Math.sin(tread * 0.5) * 0.04, 8, delta);
+
+      this.chestGroup.rotation.set(-0.05, 0, 0);
+      this.headGroup.rotation.set(0.14, Math.sin(timeSec * 0.8) * 0.12, 0);
+      this.leftLegGroup.rotation.set(-0.34 + kick * 0.28, 0, 0.08);
+      this.rightLegGroup.rotation.set(-0.34 - kick * 0.28, 0, -0.08);
+      this.leftCalf.rotation.set(0.55 + Math.max(0, -kick) * 0.34, 0, 0);
+      this.rightCalf.rotation.set(0.55 + Math.max(0, kick) * 0.34, 0, 0);
+      this.leftArmGroup.rotation.set(-0.45 - Math.cos(tread) * 0.22, 0, 0.72 + scull * 0.22);
+      this.rightArmGroup.rotation.set(-0.45 + Math.cos(tread) * 0.22, 0, -(0.72 - scull * 0.22));
+      this.leftForearm.rotation.set(-0.62 - scull * 0.14, 0, 0);
+      this.rightForearm.rotation.set(-0.62 + scull * 0.14, 0, 0);
+      return;
+    }
+
+    if (this.swimPoseMode === 'swim') {
+      const sL = Math.sin(phase);
+      const cL = Math.cos(phase);
+      const sR = Math.sin(phase + Math.PI);
+      const cR = Math.cos(phase + Math.PI);
+      const kick = Math.sin(phase * 2.0);
+      const bodyRoll = sL * 0.20;
+
+      this.classicRigGroup.position.y = THREE.MathUtils.damp(this.classicRigGroup.position.y, 1.02, 10, delta);
+      this.classicRigGroup.rotation.x = THREE.MathUtils.damp(this.classicRigGroup.rotation.x, this.swimPitch, 8, delta);
+      this.classicRigGroup.rotation.z = THREE.MathUtils.damp(this.classicRigGroup.rotation.z, bodyRoll, 10, delta);
+
+      this.chestGroup.rotation.set(-0.10, -bodyRoll * 0.4, 0);
+      this.headGroup.rotation.set(-0.85, bodyRoll * 0.4, 0);
+      this.leftLegGroup.rotation.set(0.08 + kick * 0.38, 0, 0.04);
+      this.rightLegGroup.rotation.set(0.08 - kick * 0.38, 0, -0.04);
+      this.leftCalf.rotation.set(0.22 + Math.max(0, kick) * 0.35, 0, 0);
+      this.rightCalf.rotation.set(0.22 + Math.max(0, -kick) * 0.35, 0, 0);
+
+      this.leftArmGroup.rotation.set(-(1.10 + cL * 1.55), 0, 0.22 + Math.max(0, sL) * 0.50);
+      this.rightArmGroup.rotation.set(-(1.10 + cR * 1.55), 0, -(0.22 + Math.max(0, sR) * 0.50));
+      this.leftForearm.rotation.set(-(0.26 + Math.max(0, sL) * 0.90), 0, 0);
+      this.rightForearm.rotation.set(-(0.26 + Math.max(0, sR) * 0.90), 0, 0);
+      return;
+    }
+
+    // Underwater dive / breaststroke / underwater hover
+    if (!isMoving) {
+      const hover = Math.sin(timeSec * 2.0);
+      this.classicRigGroup.position.y = THREE.MathUtils.damp(this.classicRigGroup.position.y, 0.20 + hover * 0.06, 8, delta);
+      this.classicRigGroup.rotation.x = THREE.MathUtils.damp(this.classicRigGroup.rotation.x, 0.26, 8, delta);
+      this.classicRigGroup.rotation.z = THREE.MathUtils.damp(this.classicRigGroup.rotation.z, 0, 8, delta);
+      this.chestGroup.rotation.set(0.04, 0, 0);
+      this.headGroup.rotation.set(-0.18, 0, 0);
+      this.leftLegGroup.rotation.set(-0.32 + hover * 0.22, 0, 0.08);
+      this.rightLegGroup.rotation.set(-0.32 - hover * 0.22, 0, -0.08);
+      this.leftCalf.rotation.set(0.52, 0, 0);
+      this.rightCalf.rotation.set(0.52, 0, 0);
+      this.leftArmGroup.rotation.set(-0.48 - Math.cos(timeSec * 2.0) * 0.2, 0, 0.68 + hover * 0.16);
+      this.rightArmGroup.rotation.set(-0.48 + Math.cos(timeSec * 2.0) * 0.2, 0, -(0.68 - hover * 0.16));
+      this.leftForearm.rotation.set(-0.55, 0, 0);
+      this.rightForearm.rotation.set(-0.55, 0, 0);
+      return;
+    }
+
+    const glide = Math.sin(phase);
+    const cosG = Math.cos(phase);
+    const frogTuck = Math.max(0, -cosG);
+    this.classicRigGroup.position.y = THREE.MathUtils.damp(this.classicRigGroup.position.y, 0.96, 10, delta);
+    this.classicRigGroup.rotation.x = THREE.MathUtils.damp(this.classicRigGroup.rotation.x, this.swimPitch, 8, delta);
+    this.classicRigGroup.rotation.z = THREE.MathUtils.damp(this.classicRigGroup.rotation.z, 0, 8, delta);
+
+    this.chestGroup.rotation.set(-0.08 + glide * 0.08, 0, 0);
+    this.headGroup.rotation.set(-0.68, 0, 0);
+    this.leftLegGroup.rotation.set(-0.05 - frogTuck * 0.78, 0, 0.06 + frogTuck * 0.34);
+    this.rightLegGroup.rotation.set(-0.05 - frogTuck * 0.78, 0, -(0.06 + frogTuck * 0.34));
+    this.leftCalf.rotation.set(0.16 + frogTuck * 1.15, 0, 0);
+    this.rightCalf.rotation.set(0.16 + frogTuck * 1.15, 0, 0);
+
+    const armReach = 0.5 + 0.5 * cosG;
+    const armOpen = Math.max(0, glide) * 0.90;
+    this.leftArmGroup.rotation.set(-(0.55 + armReach * 1.90), 0, 0.14 + armOpen);
+    this.rightArmGroup.rotation.set(-(0.55 + armReach * 1.90), 0, -(0.14 + armOpen));
+    this.leftForearm.rotation.set(-(0.18 + (1 - armReach) * 0.82), 0, 0);
+    this.rightForearm.rotation.set(-(0.18 + (1 - armReach) * 0.82), 0, 0);
   }
 
   // --- Helicopter Flight Mechanics with Collective Lift, Cyclic Pitch/Roll, Rotor Spool & Ground Cushion ---
@@ -1502,10 +1741,11 @@ export class PlayerController {
     }
 
     const isBike = v.type === 'bike';
+    const isAtv = v.type === 'atv';
     const isBoat = v.type === 'boat';
 
-    // Character visibility & initial boat pose (bike rider IK pose is applied AFTER fork & bike transforms below!)
-    if (isBike) {
+    // Character visibility & initial boat pose (bike/ATV rider pose is applied AFTER transforms below!)
+    if (isBike || isAtv) {
       this.characterGroup.visible = true;
     } else if (isBoat) {
       // Captain standing at flybridge helm console
@@ -1552,6 +1792,8 @@ export class PlayerController {
       ? 0.40
       : isBike
       ? THREE.MathUtils.lerp(0.42, 0.14, Math.pow(speedRatio, 0.68))
+      : isAtv
+      ? THREE.MathUtils.lerp(0.50, 0.18, Math.pow(speedRatio, 0.65))
       : THREE.MathUtils.lerp(0.54, 0.15, Math.pow(speedRatio, 0.65));
     const analogSteer = Math.abs(this.virtualJoyX) > 0.06 ? -this.virtualJoyX : 0;
     const steerInput = THREE.MathUtils.clamp((steerLeft - steerRight) + analogSteer, -1, 1);
@@ -1562,15 +1804,17 @@ export class PlayerController {
       ? (isSteeringActive ? 4.8 : 6.5)
       : isBike
       ? (isSteeringActive ? 6.0 : 12.0)
+      : isAtv
+      ? (isSteeringActive ? 6.4 : 11.5)
       : (isSteeringActive ? 5.4 : 11.0);
     v.steerAngle = THREE.MathUtils.damp(v.steerAngle ?? 0, targetSteerAngle, steerLambda, delta);
 
-    // 2. Progressive Torque Acceleration, M-Sport / Superbike Boost, Clean Stop-Before-Reverse & Coasting
+    // 2. Progressive Torque Acceleration, M-Sport / Superbike / Raptor Boost, Clean Stop-Before-Reverse & Coasting
     const boostActive = Boolean(boostKey);
-    const effectiveMaxSpeed = boostActive ? v.maxSpeed * (isBike ? 1.15 : 1.18) : v.maxSpeed;
+    const effectiveMaxSpeed = boostActive ? v.maxSpeed * (isBike ? 1.15 : isAtv ? 1.20 : 1.18) : v.maxSpeed;
     // Modulate low-speed launch torque so city cruising & bike control are silky smooth (never jerky), while full pulls roar!
-    const launchSmoothness = isBoat ? 1.0 : THREE.MathUtils.lerp(0.52, 1.0, Math.min(1.0, Math.abs(v.speed) / 18.0));
-    const effectiveAccel = v.accel * launchSmoothness * (boostActive ? (isBike ? 1.28 : 1.35) : 1.0);
+    const launchSmoothness = isBoat ? 1.0 : THREE.MathUtils.lerp(isAtv ? 0.64 : 0.52, 1.0, Math.min(1.0, Math.abs(v.speed) / 18.0));
+    const effectiveAccel = v.accel * launchSmoothness * (boostActive ? (isBike ? 1.28 : isAtv ? 1.32 : 1.35) : 1.0);
 
     const prevSpeed = v.speed;
     if (effectiveThrottle && !brake) {
@@ -1580,7 +1824,7 @@ export class PlayerController {
     } else if (brake) {
       if (v.speed > 0.35) {
         // Strong progressive braking to a clean stop without accidentally throwing the vehicle into reverse
-        const brakeDecel = v.accel * (isBoat ? 1.55 : (isBike ? 1.65 : 1.75));
+        const brakeDecel = v.accel * (isBoat ? 1.55 : (isBike ? 1.65 : isAtv ? 1.70 : 1.75));
         v.speed = Math.max(0, v.speed - brakeDecel * delta);
         this.brakeStopHoldTimer = 0.22;
       } else if (this.brakeStopHoldTimer > 0) {
@@ -1589,8 +1833,8 @@ export class PlayerController {
         this.brakeStopHoldTimer = Math.max(0, this.brakeStopHoldTimer - delta);
       } else {
         // Smooth, controllable reverse gear
-        const maxReverse = isBoat ? -10 : (isBike ? -7 : -18);
-        const reverseAccel = isBoat ? 6.5 : (isBike ? 8.0 : 14.0);
+        const maxReverse = isBoat ? -10 : (isBike ? -7 : isAtv ? -14 : -18);
+        const reverseAccel = isBoat ? 6.5 : (isBike ? 8.0 : isAtv ? 12.0 : 14.0);
         v.speed = Math.max(maxReverse, v.speed - reverseAccel * delta);
       }
     } else {
@@ -1888,6 +2132,37 @@ export class PlayerController {
       v.rpm = rpm;
       this.stats.gear = gear;
       this.stats.rpm = rpm;
+    } else if (isAtv) {
+      // Yamaha Raptor 700R 5-Speed Off-Road Sport Quad Gearbox revving to 9,000 RPM
+      let gear = '1';
+      let rpm = 1400;
+      if (v.speed < -0.5) {
+        gear = 'R';
+        rpm = 1800 + (Math.abs(v.speed) / 14) * 3200;
+      } else if (Math.abs(v.speed) < 0.7 && !throttle) {
+        gear = 'N';
+        rpm = 1350 + Math.sin(Date.now() * 0.009) * 55;
+      } else if (speedKmh < 26) {
+        gear = '1';
+        rpm = 2200 + (speedKmh / 26) * 6800;
+      } else if (speedKmh < 54) {
+        gear = '2';
+        rpm = 3800 + ((speedKmh - 26) / 28) * 5200;
+      } else if (speedKmh < 84) {
+        gear = '3';
+        rpm = 4300 + ((speedKmh - 54) / 30) * 4700;
+      } else if (speedKmh < 116) {
+        gear = '4';
+        rpm = 4800 + ((speedKmh - 84) / 32) * 4200;
+      } else {
+        gear = '5';
+        rpm = 5200 + ((speedKmh - 116) / 48) * 3800;
+      }
+      rpm = Math.min(9000, Math.max(1300, Math.round(rpm)));
+      v.gear = gear;
+      v.rpm = rpm;
+      this.stats.gear = gear;
+      this.stats.rpm = rpm;
     } else {
       // BMW M5 / Rover Transmission Simulation
       let gear = '1';
@@ -1983,6 +2258,29 @@ export class PlayerController {
           : 0;
       v.wheelieAngle = THREE.MathUtils.damp(v.wheelieAngle ?? 0, wheelieTarget, 6.5, delta);
       v.bodyGroup.rotation.x = -v.wheelieAngle;
+    } else if (isAtv) {
+      // Yamaha Raptor 700R Long-Travel Off-Road Quad Suspension (Nose Lift on Boost + Outward Drift Roll)
+      const boostLift = boostActive && v.speed > 1.5 && (v.driftSlip ?? 0) < 0.35 ? -0.14 : 0;
+      const driftSquat = (v.driftSlip ?? 0) * -0.032;
+      const pitchTarget = THREE.MathUtils.clamp(-accelCurrent * 0.005 + driftSquat + boostLift, -0.20, 0.11);
+      v.suspensionPitch = THREE.MathUtils.damp(v.suspensionPitch ?? 0, pitchTarget, 9.5, delta);
+
+      const spinRoll = this.activeSpinMode !== 'none' ? this.spinDir * 0.16 : 0;
+      const driftRoll = (v.slipAngle ?? 0) * 0.24 + spinRoll;
+      const rollTarget = THREE.MathUtils.clamp(
+        Math.sin(v.steerAngle) * (Math.abs(v.speed) / v.maxSpeed) * 0.16 + driftRoll,
+        -0.25,
+        0.25
+      );
+      v.suspensionRoll = THREE.MathUtils.damp(v.suspensionRoll ?? 0, rollTarget, 9.0, delta);
+      const offroadBuzz = Math.abs(v.speed) > 3 ? Math.sin(performance.now() * 0.055) * 0.009 * Math.min(1, speedRatio + (v.driftSlip ?? 0)) : 0;
+
+      if (v.bodyGroup) {
+        v.bodyGroup.rotation.order = 'YXZ';
+        v.bodyGroup.rotation.y = 0;
+        v.bodyGroup.rotation.x = v.suspensionPitch + offroadBuzz;
+        v.bodyGroup.rotation.z = v.suspensionRoll;
+      }
     } else {
       // Car Suspension (Dive/Squat Pitch, Outward Centrifugal Roll & Tire Vibration)
       // CRITICAL FIX: bodyGroup.rotation.y MUST stay 0! Drift yaw & 360° spin are applied on v.group so ALL 4 wheels stay 100% inside their wheel arches!
@@ -2010,7 +2308,7 @@ export class PlayerController {
 
     // Boost engine RPM dramatically during donuts & 360° burnout spins for roaring sound!
     if (!isBoat && (isDonutNow || this.activeSpinMode !== 'none')) {
-      const targetBurnoutRpm = isBike ? 11800 : 6250;
+      const targetBurnoutRpm = isBike ? 11800 : isAtv ? 7900 : 6250;
       v.rpm = Math.max(v.rpm, Math.round(targetBurnoutRpm + Math.sin(performance.now() * 0.03) * 450));
       this.stats.rpm = v.rpm;
     }
@@ -2096,8 +2394,8 @@ export class PlayerController {
       return;
     }
 
-    // 7. Smooth Wall-Slide & Solid Collision Resolution (Cars & Bikes)
-    const resolved = this.resolveSolidCollision(candX, candZ, v.position.x, v.position.z, isBike ? 0.9 : 1.4);
+    // 7. Smooth Wall-Slide & Solid Collision Resolution (Cars, ATVs & Bikes)
+    const resolved = this.resolveSolidCollision(candX, candZ, v.position.x, v.position.z, isBike ? 0.9 : isAtv ? 1.05 : 1.4);
     if (resolved.collided) {
       const impactSpeed = Math.abs(v.speed);
       const moveDirX = Math.sin(v.heading) * (v.speed >= 0 ? 1 : -1);
@@ -2142,8 +2440,8 @@ export class PlayerController {
     const totalVisualYaw = v.heading + (v.slipAngle ?? 0) + (v.spinAngle ?? 0);
     const sinH = Math.sin(totalVisualYaw);
     const cosH = Math.cos(totalVisualYaw);
-    const halfWheelbase = isBike ? 0.85 : 1.55;
-    const halfTrack = isBike ? 0.28 : 0.92;
+    const halfWheelbase = isBike ? 0.85 : isAtv ? 0.78 : 1.55;
+    const halfTrack = isBike ? 0.28 : isAtv ? 0.62 : 0.92;
 
     // Local +Z = (sinH, cosH) front, Local +X = (cosH, -sinH) left
     const flY = this.sampleGroundHeight(v.position.x + sinH * halfWheelbase + cosH * halfTrack, v.position.z + cosH * halfWheelbase - sinH * halfTrack);
@@ -2168,11 +2466,11 @@ export class PlayerController {
     // Realistic mountain hill-climb gravity (slight pull going uphill, crisp acceleration going downhill)
     const uphillSine = Math.sin(-v.terrainPitch);
     if (Math.abs(uphillSine) > 0.04 && (Math.abs(v.speed) > 0.25 || throttle || brake) && this.activeSpinMode === 'none') {
-      v.speed -= uphillSine * 6.8 * delta;
+      v.speed -= uphillSine * (isAtv ? 4.8 : 6.8) * delta;
     }
 
     // Apply full terrain-aligned YXZ orientation with drift slipAngle & 360° spinAngle on v.group so ALL wheels & body move as ONE rigid unit!
-    v.position.y = avgWheelY + (isBike ? 0.08 : 0.15);
+    v.position.y = avgWheelY + (isBike ? 0.08 : isAtv ? 0.06 : 0.15);
     v.group.position.copy(v.position);
     v.group.rotation.order = 'YXZ';
     v.group.rotation.set(v.terrainPitch, totalVisualYaw, v.terrainRoll);
@@ -2252,6 +2550,31 @@ export class PlayerController {
       this.rightLegGroup.rotation.set(-0.84, 0, 0.14);
       this.leftCalf.rotation.set(1.22, 0, 0);
       this.rightCalf.rotation.set(1.22, 0, 0);
+    } else if (isAtv) {
+      // Seated Off-Road Rider Positioning & Wide Handlebar Grip on Yamaha Raptor 700R ATV!
+      v.group.updateMatrixWorld(true);
+      this.riderLocalPos.set(0, 0.02, -0.24).applyMatrix4(v.bodyGroup.matrixWorld);
+      this.characterGroup.position.copy(this.riderLocalPos);
+      this.characterGroup.rotation.order = 'YXZ';
+      const riderTurnLean = THREE.MathUtils.clamp(-v.steerAngle * 0.32 - (v.slipAngle ?? 0) * 0.18, -0.26, 0.26);
+      this.characterGroup.rotation.set(
+        v.terrainPitch + v.bodyGroup.rotation.x,
+        totalVisualYaw,
+        v.terrainRoll + v.bodyGroup.rotation.z + riderTurnLean
+      );
+
+      // Upright-aggressive motocross quad posture gripping wide handlebars
+      const quadTorsoPitch = THREE.MathUtils.lerp(0.28, 0.42, speedRatio);
+      this.chestGroup.rotation.set(quadTorsoPitch, 0, 0);
+      this.headGroup.rotation.set(-quadTorsoPitch * 0.72, v.steerAngle * 0.38, 0);
+      this.leftArmGroup.rotation.set(-0.92 + v.steerAngle * 0.25, 0, 0.22);
+      this.rightArmGroup.rotation.set(-0.92 - v.steerAngle * 0.25, 0, -0.22);
+      this.leftForearm.rotation.set(-0.48, 0, 0);
+      this.rightForearm.rotation.set(-0.48, 0, 0);
+      this.leftLegGroup.rotation.set(-0.96, 0, -0.24);
+      this.rightLegGroup.rotation.set(-0.96, 0, 0.24);
+      this.leftCalf.rotation.set(1.08, 0, 0);
+      this.rightCalf.rotation.set(1.08, 0, 0);
     }
 
     // Spin wheels accurately: rear drive wheels light up faster during drifts/donuts/360° spins while front wheels roll smoothly with forward velocity!
@@ -2309,8 +2632,8 @@ export class PlayerController {
             this.particleSystem.emitSkidMark(rearX, rearY, rearZ, skidYaw, 0.72, 0.20, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
           }
         } else {
-          const rearDist = 1.38;
-          const trackHalf = 0.92;
+          const rearDist = isAtv ? 0.78 : 1.38;
+          const trackHalf = isAtv ? 0.56 : 0.92;
           const leftRearX = v.position.x - sinV * rearDist + cosV * trackHalf;
           const leftRearZ = v.position.z - cosV * rearDist - sinV * trackHalf;
           const rightRearX = v.position.x - sinV * rearDist - cosV * trackHalf;
@@ -2324,8 +2647,9 @@ export class PlayerController {
 
           if (stampSkid) {
             const markLen = isDonutNow ? 0.62 : Math.min(1.4, Math.max(0.55, Math.abs(v.speed) * 0.045));
-            this.particleSystem.emitSkidMark(leftRearX, leftY, leftRearZ, skidYaw, markLen, 0.28, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
-            this.particleSystem.emitSkidMark(rightRearX, rightY, rightRearZ, skidYaw, markLen, 0.28, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
+            const markW = isAtv ? 0.25 : 0.28;
+            this.particleSystem.emitSkidMark(leftRearX, leftY, leftRearZ, skidYaw, markLen, markW, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
+            this.particleSystem.emitSkidMark(rightRearX, rightY, rightRearZ, skidYaw, markLen, markW, v.terrainPitch ?? 0, v.terrainRoll ?? 0);
           }
 
           // Subtle hot sparks kicking off asphalt on deep high-speed powerslides & 360° spins
@@ -2349,13 +2673,14 @@ export class PlayerController {
 
       if ((upshifted || boostJustEngaged || driftExitPop) && v.type !== 'rover') {
         gameAudio.playExhaustPop(v.type, boostJustEngaged || driftExitPop ? 1.1 : 0.85);
-        const exhaustDist = isBike ? 1.05 : 2.25;
-        const exhaustY = v.position.y + (isBike ? 0.55 : 0.34);
-        if (isBike) {
+        const exhaustDist = isBike ? 1.05 : isAtv ? 0.98 : 2.25;
+        const exhaustY = v.position.y + (isBike ? 0.55 : isAtv ? 0.66 : 0.34);
+        if (isBike || isAtv) {
+          const lateralOff = isAtv ? -0.22 : 0;
           this.particleSystem.emitExhaustFlame(
-            v.position.x - sinV * exhaustDist,
+            v.position.x - sinV * exhaustDist + cosV * lateralOff,
             exhaustY,
-            v.position.z - cosV * exhaustDist,
+            v.position.z - cosV * exhaustDist - sinV * lateralOff,
             -sinV,
             -cosV,
             boostActive
@@ -2371,13 +2696,14 @@ export class PlayerController {
         }
       } else if (boostActive && v.type !== 'rover' && Math.random() < delta * 24) {
         // Continuous blue-orange turbo/nitro flame flicker while holding BOOST
-        const exhaustDist = isBike ? 1.05 : 2.25;
-        const exhaustY = v.position.y + (isBike ? 0.55 : 0.34);
-        if (isBike) {
+        const exhaustDist = isBike ? 1.05 : isAtv ? 0.98 : 2.25;
+        const exhaustY = v.position.y + (isBike ? 0.55 : isAtv ? 0.66 : 0.34);
+        if (isBike || isAtv) {
+          const lateralOff = isAtv ? -0.22 : 0;
           this.particleSystem.emitExhaustFlame(
-            v.position.x - sinV * exhaustDist,
+            v.position.x - sinV * exhaustDist + cosV * lateralOff,
             exhaustY,
-            v.position.z - cosV * exhaustDist,
+            v.position.z - cosV * exhaustDist - sinV * lateralOff,
             -sinV,
             -cosV,
             true
@@ -2412,12 +2738,12 @@ export class PlayerController {
     );
   }
 
-  // --- Solid Wall Collision Resolution with Sliding Normals & 3D Height Check ---
+  // --- Solid Wall, Tree, Boulder & Structure Collision Resolution (2-Pass Corner-Safe Sliding) ---
   private resolveSolidCollision(
     newX: number,
     newZ: number,
-    oldX: number,
-    oldZ: number,
+    _oldX: number,
+    _oldZ: number,
     radius: number
   ): { x: number; z: number; collided: boolean; normalX: number; normalZ: number } {
     let resolvedX = newX;
@@ -2429,49 +2755,82 @@ export class PlayerController {
     const feetY = this.playerPosition.y;
     const headY = this.playerPosition.y + 1.85;
 
-    for (let i = 0; i < this.colliders.length; i++) {
-      const box = this.colliders[i];
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i < this.colliders.length; i++) {
+        const box = this.colliders[i];
 
-      // Vertical clearance: only collide if the player overlaps the box vertically
-      if (feetY + 0.15 >= box.max.y || headY <= box.min.y) {
-        continue;
-      }
+        // Vertical clearance: only collide if the actor overlaps the solid volume vertically
+        if (feetY + 0.18 >= box.max.y || headY <= box.min.y) {
+          continue;
+        }
 
-      // Check expanded box by radius
-      const minX = box.min.x - radius;
-      const maxX = box.max.x + radius;
-      const minZ = box.min.z - radius;
-      const maxZ = box.max.z + radius;
+        const minX = box.min.x - radius;
+        const maxX = box.max.x + radius;
+        const minZ = box.min.z - radius;
+        const maxZ = box.max.z + radius;
 
-      // If inside collider box in X and Z
-      if (resolvedX >= minX && resolvedX <= maxX && resolvedZ >= minZ && resolvedZ <= maxZ) {
-        collided = true;
+        if (resolvedX >= minX && resolvedX <= maxX && resolvedZ >= minZ && resolvedZ <= maxZ) {
+          collided = true;
 
-        // Determine shortest push-out vector
-        const pushLeft = Math.abs(resolvedX - minX);
-        const pushRight = Math.abs(maxX - resolvedX);
-        const pushTop = Math.abs(resolvedZ - minZ);
-        const pushBottom = Math.abs(maxZ - resolvedZ);
+          const pushLeft = Math.abs(resolvedX - minX);
+          const pushRight = Math.abs(maxX - resolvedX);
+          const pushTop = Math.abs(resolvedZ - minZ);
+          const pushBottom = Math.abs(maxZ - resolvedZ);
 
-        const minPush = Math.min(pushLeft, pushRight, pushTop, pushBottom);
+          const minPush = Math.min(pushLeft, pushRight, pushTop, pushBottom);
 
-        if (minPush === pushLeft) {
-          resolvedX = minX;
-          normalX = -1;
-        } else if (minPush === pushRight) {
-          resolvedX = maxX;
-          normalX = 1;
-        } else if (minPush === pushTop) {
-          resolvedZ = minZ;
-          normalZ = -1;
-        } else {
-          resolvedZ = maxZ;
-          normalZ = 1;
+          if (minPush === pushLeft) {
+            resolvedX = minX;
+            normalX = -1;
+          } else if (minPush === pushRight) {
+            resolvedX = maxX;
+            normalX = 1;
+          } else if (minPush === pushTop) {
+            resolvedZ = minZ;
+            normalZ = -1;
+          } else {
+            resolvedZ = maxZ;
+            normalZ = 1;
+          }
         }
       }
     }
 
     return { x: resolvedX, z: resolvedZ, collided, normalX, normalZ };
+  }
+
+  // Solid collision against parked vehicles so characters never walk or swim through cars, bikes, helos, or boats
+  private resolveVehicleCollisions(
+    x: number,
+    z: number,
+    radius: number,
+    vehicles: DriveableVehicle[]
+  ): { x: number; z: number; collided: boolean } {
+    let rx = x;
+    let rz = z;
+    let collided = false;
+    const py = this.playerPosition.y;
+
+    for (let i = 0; i < vehicles.length; i++) {
+      const v = vehicles[i];
+      const vHeight = v.type === 'helicopter' ? 3.4 : (v.type === 'boat' ? 3.8 : (v.type === 'bike' ? 1.4 : (v.type === 'atv' ? 1.35 : 1.7)));
+      if (py > v.position.y + vHeight || py + 1.85 < v.position.y - 1.2) continue;
+
+      const vRad = v.type === 'boat' ? 3.2 : (v.type === 'helicopter' ? 2.6 : (v.type === 'bike' ? 0.95 : (v.type === 'atv' ? 1.15 : 1.85)));
+      const minDist = radius + vRad;
+      const dx = rx - v.position.x;
+      const dz = rz - v.position.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minDist * minDist && distSq > 0.0001) {
+        const dist = Math.sqrt(distSq);
+        const push = minDist - dist;
+        rx += (dx / dist) * push;
+        rz += (dz / dist) * push;
+        collided = true;
+      }
+    }
+
+    return { x: rx, z: rz, collided };
   }
 
   // --- Toggle Enter/Exit Vehicle ---
@@ -2503,7 +2862,7 @@ export class PlayerController {
           const exitY = Math.max(groundY, waveY + 0.4);
           this.playerPosition.set(exitX, exitY, exitZ);
         } else {
-          const sideOffset = this.activeVehicle.type === 'bike' ? 1.4 : 2.5;
+          const sideOffset = this.activeVehicle.type === 'bike' ? 1.4 : (this.activeVehicle.type === 'atv' ? 1.65 : 2.5);
           const cosH = Math.cos(this.activeVehicle.heading);
           const sinH = Math.sin(this.activeVehicle.heading);
           this.playerPosition.set(
@@ -2598,7 +2957,7 @@ export class PlayerController {
     if (nearest) {
       const maxDist = nearest.type === 'boat' ? 8.5 : (nearest.type === 'helicopter' ? 6.5 : 4.8);
       if (minDist < maxDist) {
-        const verb = nearest.type === 'helicopter' ? 'FLY' : (nearest.type === 'boat' ? 'PILOT' : (nearest.type === 'bike' ? 'RIDE' : 'DRIVE'));
+        const verb = nearest.type === 'helicopter' ? 'FLY' : (nearest.type === 'boat' ? 'PILOT' : (nearest.type === 'bike' || nearest.type === 'atv' ? 'RIDE' : 'DRIVE'));
         this.stats.nearVehiclePrompt = `[F] ${verb} ${nearest.name.toUpperCase()}`;
         return;
       }
@@ -2683,7 +3042,7 @@ export class PlayerController {
 
     const isBoat = this.inVehicle && this.activeVehicle?.type === 'boat';
     const isHelo = this.inVehicle && this.activeVehicle?.type === 'helicopter';
-    const isBikeCam = this.inVehicle && this.activeVehicle?.type === 'bike';
+    const isBikeCam = this.inVehicle && (this.activeVehicle?.type === 'bike' || this.activeVehicle?.type === 'atv');
     const modeDistMult = this.cameraMode === 1 ? 0.72 : (this.cameraMode === 2 ? 1.32 : 1.0);
     const modeHeightMult = this.cameraMode === 1 ? 0.78 : (this.cameraMode === 2 ? 1.24 : 1.0);
     const baseDist = isHelo ? 15.5 : (isBoat ? 17.0 : (isBikeCam ? 5.6 : (this.inVehicle ? 7.1 : 4.8)));
@@ -2719,10 +3078,17 @@ export class PlayerController {
     const offsetZ = Math.cos(this.camYaw) * cosPitch * followDist;
     const offsetY = Math.sin(this.camPitch) * followDist + followHeight;
 
+    const candCamX = targetPos.x + offsetX + shakeX;
+    const candCamZ = targetPos.z + offsetZ + shakeZ;
+    const camGroundY = getTerrainElevation(candCamX, candCamZ);
+    const minCamY = this.isCurrentlySwimming
+      ? camGroundY + 0.55 // Dive freely underwater while never clipping below the solid seabed!
+      : Math.max(0.6, camGroundY + 0.55);
+
     this.desiredCamPos.set(
-      targetPos.x + offsetX + shakeX,
-      Math.max(0.6, targetPos.y + offsetY + shakeY),
-      targetPos.z + offsetZ + shakeZ
+      candCamX,
+      Math.max(minCamY, targetPos.y + offsetY + shakeY),
+      candCamZ
     );
 
     // Smooth responsive exponential damping
@@ -2731,10 +3097,10 @@ export class PlayerController {
     this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, this.desiredCamPos.y, followTightness, delta);
     this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, this.desiredCamPos.z, followTightness, delta);
 
-    // Look slightly ahead/above car roof for crisp road horizon visibility
+    // Look slightly ahead/above target (centered cleanly on diver when swimming underwater)
     this.lookTarget.set(
       targetPos.x,
-      targetPos.y + (isHelo ? 1.2 : (isBoat ? 1.6 : (this.inVehicle ? 1.05 : 1.35))),
+      targetPos.y + (isHelo ? 1.2 : (isBoat ? 1.6 : (this.inVehicle ? 1.05 : (this.isCurrentlySwimming ? 1.05 : 1.35)))),
       targetPos.z
     );
     this.camera.lookAt(this.lookTarget);
@@ -2810,6 +3176,16 @@ export class PlayerController {
       } else {
         this.stats.zoneName = 'Universal Safehouse Oceanfront Villa';
       }
+      return;
+    }
+
+    // New Landmark Districts: Wano Coastal Dojo Sanctuary & Mount Chiliad Tactical Airbase
+    if (Math.hypot(x - 82, z - 122) < 34) {
+      this.stats.zoneName = 'Wano Coastal Dojo & Torii Sanctuary';
+      return;
+    }
+    if (Math.hypot(x - 118, z + 136) < 38) {
+      this.stats.zoneName = 'Mount Chiliad Tactical Airbase & ATV Park';
       return;
     }
 

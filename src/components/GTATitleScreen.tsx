@@ -118,7 +118,7 @@ export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
         </h1>
 
         <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-md drop-shadow">
-          Drive the 2025 BMW M5 and Ninja S2R across the 116 km eastern racing circuit, climb Mount Chiliad, or launch the helicopter and superyacht from your coastal estate.
+          Ride the Yamaha Raptor 700R ATV, BMW M5, and Ninja S2R across the 116 km circuit, explore the Wano Coastal Dojo, or pilot the Kamov Ka-60 helicopter and superyacht.
         </p>
 
         {/* Playable 3D Hero Character Selector */}

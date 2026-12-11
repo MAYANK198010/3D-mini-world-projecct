@@ -20,6 +20,7 @@ import {
   Map as MapIcon,
   Camera,
   User,
+  Waves,
 } from 'lucide-react';
 
 interface GTAHudProps {
@@ -74,6 +75,17 @@ export const GTAHud: React.FC<GTAHudProps> = ({
           : undefined
       }
     >
+      {/* Subtle Deep-Ocean Vignette Tint When Camera / Character Is Underwater */}
+      {stats.isUnderwater && (
+        <div
+          className="fixed inset-0 pointer-events-none z-10 transition-opacity duration-200"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 42%, rgba(6, 182, 212, 0.08) 0%, rgba(4, 78, 114, 0.24) 68%, rgba(2, 34, 58, 0.44) 100%)',
+          }}
+        />
+      )}
+
       {/* Top Header Row */}
       {isMobile ? (
         <div className="w-full relative">
@@ -124,11 +136,13 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                 <div className="flex flex-col gap-1 min-w-[96px]">
                   <span className="text-[10px] font-black uppercase tracking-wider text-sky-400 leading-none whitespace-nowrap">
                     {stats.vehicleType === 'helicopter'
-                      ? `SWIFT HELO · ${stats.altitudeMeters ?? 0}M`
+                      ? `KA-60 HELO · ${stats.altitudeMeters ?? 0}M`
                       : stats.vehicleType === 'boat'
                       ? `YACHT · ${stats.gear ?? 'FWD'}`
                       : stats.vehicleType === 'bike'
                       ? `NINJA S2R - G${stats.gear ?? '1'}`
+                      : stats.vehicleType === 'atv'
+                      ? `RAPTOR ATV - G${stats.gear ?? '1'}`
                       : `BMW M5 - G${stats.gear ?? '1'}`}
                   </span>
                   <div className="w-24 h-1.5 bg-slate-800/90 rounded-full overflow-hidden">
@@ -142,7 +156,13 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                             stats.vehicleType === 'helicopter'
                               ? ((stats.rotorRpm ?? 0) / 450) * 100
                               : ((stats.rpm ?? 1000) /
-                                  (stats.vehicleType === 'boat' ? 3500 : stats.vehicleType === 'bike' ? 14000 : 7200)) *
+                                  (stats.vehicleType === 'boat'
+                                    ? 3500
+                                    : stats.vehicleType === 'bike'
+                                    ? 14000
+                                    : stats.vehicleType === 'atv'
+                                    ? 9000
+                                    : 7200)) *
                                   100
                           )
                         )}%`,
@@ -150,6 +170,46 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                     />
                   </div>
                 </div>
+              </div>
+            )}
+
+            {/* Mobile Sea Swimming / Diving Telemetry Pill */}
+            {!stats.inVehicle && stats.isSwimming && (
+              <div className="bg-slate-950/80 backdrop-blur-md border border-cyan-400/40 rounded-2xl px-3.5 py-1.5 flex items-center gap-3 shadow-2xl">
+                <div className="flex items-center gap-1.5">
+                  <Waves className="w-4 h-4 text-cyan-400" />
+                  <span className="text-[10px] font-black uppercase tracking-wider text-cyan-300 whitespace-nowrap">
+                    {stats.swimState === 'dive'
+                      ? 'DIVING'
+                      : stats.swimState === 'swim'
+                      ? 'SWIMMING'
+                      : 'FLOATING'}
+                  </span>
+                </div>
+                <div className="h-5 w-px bg-white/20" />
+                <span className="text-[10px] font-mono font-bold text-slate-200 whitespace-nowrap">
+                  {(stats.waterDepth ?? 0).toFixed(1)}M
+                </span>
+                {(stats.isUnderwater || (stats.oxygen ?? 100) < 99) && (
+                  <>
+                    <div className="h-5 w-px bg-white/20" />
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[9px] font-black text-sky-300">O₂</span>
+                      <div className="w-16 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                        <div
+                          className={`h-full rounded-full transition-all duration-100 ${
+                            (stats.oxygen ?? 100) < 25
+                              ? 'bg-rose-500'
+                              : (stats.oxygen ?? 100) < 50
+                              ? 'bg-amber-400'
+                              : 'bg-cyan-400'
+                          }`}
+                          style={{ width: `${Math.max(0, Math.min(100, stats.oxygen ?? 100))}%` }}
+                        />
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -304,13 +364,15 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                 ? 'Helicopter: Ascend with [SPACE], descend with [SHIFT], pitch with [W/S], bank with [A/D], yaw with [Q/E]'
                 : stats.vehicleType === 'boat'
                 ? 'Superyacht: Cruise deep water, observe waves and fish; be careful of shallow beaches!'
+                : stats.isSwimming && !stats.inVehicle
+                ? 'Open Sea Swimming: Move with [WASD], fast swim [SHIFT], dive underwater [C / Q], surface [SPACE]'
                 : stats.zoneName.includes(' - ')
                 ? `${stats.zoneName}: Inspect infrastructure gear, climb stairs, or tour the 2nd-floor suite`
                 : stats.zoneName.includes('Safehouse')
                 ? 'Safehouse Estate: Drive East to the 100KM Racing Circuit & Mount Chiliad peak, or launch the Helo & Yacht'
                 : stats.inVehicle
                 ? 'Head East past Downtown for the 100KM Grand Racing Circuit, climb Mount Chiliad, or open [M] Map to fast-travel'
-                : 'Climb Mount Chiliad on foot, explore buildings [E], or enter a vehicle [F] to race the East 100KM Circuit'}
+                : 'Climb Mount Chiliad on foot, swim & dive in the sea, explore buildings [E], or enter a vehicle [F]'}
             </div>
             <div className="text-[10px] text-slate-400 mt-1">
               Press <kbd className="px-1 py-0.2 bg-slate-800 rounded text-slate-200">M</kbd> for GPS Map &amp; Fast Travel to 100KM Circuit
@@ -431,6 +493,56 @@ export const GTAHud: React.FC<GTAHudProps> = ({
             </div>
           )}
 
+          {/* Sea Swimming & Underwater Diving Telemetry (Bottom Right on PC) */}
+          {stats.isSwimming && !stats.inVehicle && (
+            <div className="fixed bottom-6 right-6 pointer-events-none z-30 bg-black/85 border border-cyan-500/45 rounded-xl p-3 shadow-2xl flex flex-col gap-2 min-w-[205px] backdrop-blur-md">
+              <div className="flex items-center justify-between gap-3">
+                <span className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-cyan-400">
+                  <Waves className="w-3.5 h-3.5" />
+                  <span>
+                    {stats.swimState === 'dive'
+                      ? 'UNDERWATER DIVE'
+                      : stats.swimState === 'swim'
+                      ? 'SEA SWIMMING'
+                      : 'SEA FLOATING'}
+                  </span>
+                </span>
+                <span className="font-mono font-bold text-xs text-white">
+                  {(stats.waterDepth ?? 0).toFixed(1)}m
+                </span>
+              </div>
+
+              <div className="w-full flex flex-col gap-1">
+                <div className="flex justify-between text-[9px] font-mono text-slate-300">
+                  <span>O₂ BREATH</span>
+                  <span
+                    className={
+                      (stats.oxygen ?? 100) < 25
+                        ? 'text-rose-400 font-bold'
+                        : (stats.oxygen ?? 100) < 50
+                        ? 'text-amber-400 font-bold'
+                        : 'text-cyan-300 font-bold'
+                    }
+                  >
+                    {Math.round(stats.oxygen ?? 100)}%
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-700/60 p-[1px]">
+                  <div
+                    className={`h-full rounded-full transition-all duration-100 ${
+                      (stats.oxygen ?? 100) < 25
+                        ? 'bg-rose-500 shadow-[0_0_8px_#f43f5e]'
+                        : (stats.oxygen ?? 100) < 50
+                        ? 'bg-amber-400 shadow-[0_0_6px_#fbbf24]'
+                        : 'bg-cyan-400 shadow-[0_0_8px_#22d3ee]'
+                    }`}
+                    style={{ width: `${Math.max(0, Math.min(100, stats.oxygen ?? 100))}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Vehicle Cockpit Instrument Cluster (Bottom Right on PC) */}
           {stats.inVehicle && (
             <div className="fixed bottom-6 right-6 pointer-events-none z-30 flex flex-col items-end gap-1.5">
@@ -473,17 +585,21 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                         ? 'text-cyan-400 drop-shadow-[0_0_8px_#22d3ee]'
                         : stats.vehicleType === 'bike'
                         ? 'text-emerald-400 drop-shadow-[0_0_8px_#22c55e]'
+                        : stats.vehicleType === 'atv'
+                        ? 'text-orange-400 drop-shadow-[0_0_8px_#fb923c]'
                         : stats.vehicleType === 'rover'
                         ? 'text-cyan-400'
                         : 'text-blue-400 drop-shadow-[0_0_8px_#3b82f6]'
                     }`}
                   >
                     {stats.vehicleType === 'helicopter'
-                      ? 'BUCKINGHAM SWIFT HELO'
+                      ? 'KAMOV KA-60 KASATKA'
                       : stats.vehicleType === 'boat'
                       ? 'SOVEREIGN 50 SUPERYACHT'
                       : stats.vehicleType === 'bike'
                       ? 'NINJA S2R SUPERBIKE'
+                      : stats.vehicleType === 'atv'
+                      ? 'YAMAHA RAPTOR 700R ATV'
                       : stats.vehicleType === 'rover'
                       ? 'ROVER ELEC DUAL'
                       : 'BMW M5 TWIN-TURBO'}
@@ -498,6 +614,8 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                           ? 'bg-cyan-500/20 text-cyan-400 border-cyan-500/40'
                           : stats.vehicleType === 'bike'
                           ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
+                          : stats.vehicleType === 'atv'
+                          ? 'bg-orange-500/20 text-orange-400 border-orange-500/40'
                           : 'bg-blue-500/20 text-blue-400 border-blue-500/40'
                       }`}
                     >
@@ -546,7 +664,15 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                     <span>0</span>
                     <span>{stats.vehicleType === 'helicopter' ? 'ROTOR RPM' : 'RPM x1000'}</span>
                     <span className="text-rose-400 font-bold">
-                      {stats.vehicleType === 'helicopter' ? '450' : stats.vehicleType === 'boat' ? '3.5' : stats.vehicleType === 'bike' ? '14.0' : '7.2'}
+                      {stats.vehicleType === 'helicopter'
+                        ? '450'
+                        : stats.vehicleType === 'boat'
+                        ? '3.5'
+                        : stats.vehicleType === 'bike'
+                        ? '14.0'
+                        : stats.vehicleType === 'atv'
+                        ? '9.0'
+                        : '7.2'}
                     </span>
                   </div>
                   <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-700/60 p-[1px]">
@@ -566,6 +692,12 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                             : (stats.rpm ?? 1200) > 8500
                             ? 'bg-amber-400 shadow-[0_0_6px_#fbbf24]'
                             : 'bg-emerald-400'
+                          : stats.vehicleType === 'atv'
+                          ? (stats.rpm ?? 1400) > 7600
+                            ? 'bg-rose-500 shadow-[0_0_10px_#f43f5e]'
+                            : (stats.rpm ?? 1400) > 5600
+                            ? 'bg-amber-400 shadow-[0_0_6px_#fbbf24]'
+                            : 'bg-orange-400'
                           : (stats.rpm ?? 1000) > 6200
                           ? 'bg-rose-500 shadow-[0_0_8px_#f43f5e]'
                           : (stats.rpm ?? 1000) > 4500
@@ -579,8 +711,21 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                             5,
                             stats.vehicleType === 'helicopter'
                               ? ((stats.rotorRpm ?? 0) / 450) * 100
-                              : ((stats.rpm ?? (stats.vehicleType === 'boat' ? 700 : stats.vehicleType === 'bike' ? 1200 : 1000)) /
-                                  (stats.vehicleType === 'boat' ? 3500 : stats.vehicleType === 'bike' ? 14000 : 7200)) *
+                              : ((stats.rpm ??
+                                  (stats.vehicleType === 'boat'
+                                    ? 700
+                                    : stats.vehicleType === 'bike'
+                                    ? 1200
+                                    : stats.vehicleType === 'atv'
+                                    ? 1400
+                                    : 1000)) /
+                                  (stats.vehicleType === 'boat'
+                                    ? 3500
+                                    : stats.vehicleType === 'bike'
+                                    ? 14000
+                                    : stats.vehicleType === 'atv'
+                                    ? 9000
+                                    : 7200)) *
                                   100
                           )
                         )}%`,
@@ -628,6 +773,8 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                       ? 'text-cyan-400'
                       : stats.vehicleType === 'bike'
                       ? 'text-emerald-400'
+                      : stats.vehicleType === 'atv'
+                      ? 'text-orange-400'
                       : 'text-blue-400'
                   }`}
                 >
@@ -640,11 +787,13 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                   )}
                   <span>
                     {stats.vehicleType === 'helicopter'
-                      ? 'HELICOPTER'
+                      ? 'KAMOV KA-60'
                       : stats.vehicleType === 'boat'
                       ? 'SUPERYACHT'
                       : stats.vehicleType === 'bike'
                       ? 'NINJA S2R'
+                      : stats.vehicleType === 'atv'
+                      ? 'RAPTOR 700R ATV'
                       : '2025 BMW M5'}
                   </span>
                 </span>
@@ -664,7 +813,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">A/D</kbd> Steer</span>
                     {stats.vehicleType !== 'boat' && (
                       <>
-                        <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SHIFT</kbd> {stats.vehicleType === 'bike' ? 'Wheelie / 360°' : 'M-Boost / 360°'}</span>
+                        <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SHIFT</kbd> {stats.vehicleType === 'bike' ? 'Wheelie / 360°' : stats.vehicleType === 'atv' ? 'Turbo / 360°' : 'M-Boost / 360°'}</span>
                         <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SPACE</kbd> Drift / Donut / J-Turn</span>
                       </>
                     )}
@@ -672,6 +821,20 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">F</kbd> Exit</span>
                   </>
                 )}
+              </div>
+            ) : stats.isSwimming ? (
+              <div className="bg-black/85 border border-cyan-500/40 px-4 py-1.5 rounded-full text-[11px] font-medium text-slate-200 shadow-xl flex flex-wrap items-center justify-center gap-3">
+                <span className="flex items-center gap-1 font-bold text-cyan-400">
+                  <Waves className="w-3.5 h-3.5" />
+                  <span>{stats.isUnderwater ? 'DIVING' : 'SWIMMING'}</span>
+                </span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">WASD</kbd> Swim</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SHIFT</kbd> Fast</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">C / Q</kbd> Dive</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SPACE</kbd> Surface</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">F</kbd> Board</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">U</kbd> Hero</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">V</kbd> Cam</span>
               </div>
             ) : (
               <div className="bg-black/80 border border-slate-800/80 px-4 py-1.5 rounded-full text-[11px] font-medium text-slate-300 shadow-xl flex flex-wrap items-center justify-center gap-3">

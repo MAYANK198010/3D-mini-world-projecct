@@ -28,7 +28,8 @@ export interface RaceTrackData {
 export function buildGrandRacingTrack(
   worldGroup: THREE.Group,
   getElevation: (x: number, z: number) => number,
-  roadTexture: THREE.Texture
+  roadTexture: THREE.Texture,
+  colliders?: THREE.Box3[]
 ): RaceTrackData {
   // Construct 18 sweeping long east-west high-speed grand tour sectors (each ~5.6km with chicanes & flowing bends)
   // connected by wide 260m-radius banked hairpins -> actual measured circuit length > 102 km!
@@ -421,6 +422,25 @@ export function buildGrandRacingTrack(
   gantryGroup.add(stripe);
 
   worldGroup.add(gantryGroup);
+
+  if (colliders) {
+    // Solid Start/Finish Gantry Pillars
+    [-12.8, 12.8].forEach((px) => {
+      colliders.push(
+        new THREE.Box3(
+          new THREE.Vector3(startX + px - 0.8, startY - 0.5, startZ - 0.9),
+          new THREE.Vector3(startX + px + 0.8, startY + 11.8, startZ + 0.9)
+        )
+      );
+    });
+    // Solid Motorsport Grandstand Pavilion
+    colliders.push(
+      new THREE.Box3(
+        new THREE.Vector3(startX - 27.2, startY - 0.5, startZ - 21.2),
+        new THREE.Vector3(startX - 16.8, startY + 10.5, startZ + 21.2)
+      )
+    );
+  }
 
   // 5. Access Connector Road linking Downtown City (x = 46, z = 2) directly East to the 100KM Track Start/Finish (x = 260, z = 2)
   const connSegments = 36;

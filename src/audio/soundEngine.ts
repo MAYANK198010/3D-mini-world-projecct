@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type VehicleAudioType = 'car' | 'rover' | 'bike' | 'boat' | 'helicopter';
+export type VehicleAudioType = 'car' | 'rover' | 'bike' | 'atv' | 'boat' | 'helicopter';
 
 // High-Realism Procedural Web Audio Sound Engine (Vehicle-Specific Powertrains + Continuous Tire Screech)
 class ProceduralGameAudio {
@@ -303,6 +303,12 @@ class ProceduralGameAudio {
       this.oscBankB.type = 'square';
       this.oscSub.type = 'sawtooth';
       this.oscWhine.type = 'triangle';
+    } else if (vehicleType === 'atv') {
+      // Yamaha Raptor 700R 686cc Big-Bore Single-Cylinder Thumper: punchy off-road bark + low-end thump
+      this.oscPrimary.type = 'sawtooth';
+      this.oscBankB.type = 'square';
+      this.oscSub.type = 'triangle';
+      this.oscWhine.type = 'triangle';
     } else if (vehicleType === 'rover') {
       // Electric Dual-Motor Rover: smooth futuristic sinusoidal EV inverter hum
       this.oscPrimary.type = 'sine';
@@ -467,6 +473,48 @@ class ProceduralGameAudio {
       const movingFactor = speedKmh > 2 || isThrottleActive ? 1.0 : 0.52;
       const targetGain = Math.min(0.40, (0.14 + normRpm * 0.21) * loadMult * movingFactor);
       this.engineMasterGain.gain.setTargetAtTime(this.isMuted ? 0 : targetGain, now, 0.04);
+    } else if (vehicleType === 'atv') {
+      // Yamaha Raptor 700R 686cc Big-Bore Single-Cylinder 4-Stroke Thumper (1300 - 9000 RPM)
+      const normRpm = Math.max(0.05, Math.min(1.0, (rpm - 1300) / 7700));
+      const thumpChop = Math.sin(now * (22 + normRpm * 52)) * (2.6 + normRpm * 2.8);
+      const baseFreq = 32 + normRpm * 165 + thumpChop;
+
+      this.oscPrimary.frequency.setTargetAtTime(baseFreq, now, 0.03);
+      // Strong 1.98x / 2nd harmonic punch gives unmistakable single-cylinder motocross/ATV bark
+      this.oscBankB.frequency.setTargetAtTime(baseFreq * 1.98, now, 0.03);
+      this.oscSub.frequency.setTargetAtTime(baseFreq * 0.5, now, 0.035);
+      // Chain drive & intake airbox growl
+      this.oscWhine.frequency.setTargetAtTime(360 + normRpm * 980, now, 0.045);
+
+      this.oscPrimaryGain.gain.setTargetAtTime(0.48, now, 0.04);
+      this.oscBankBGain.gain.setTargetAtTime(0.20 + normRpm * 0.14, now, 0.04);
+      this.oscSubGain.gain.setTargetAtTime(0.56 - normRpm * 0.12, now, 0.04);
+      this.oscWhineGain.gain.setTargetAtTime(
+        Math.max(0, (normRpm - 0.2) * (isBoostActive ? 0.12 : 0.07)),
+        now,
+        0.05
+      );
+
+      this.exhaustFormant.frequency.setTargetAtTime(240 + normRpm * 540, now, 0.045);
+      this.exhaustFormant.gain.setTargetAtTime(isThrottleActive ? 7.2 : 3.4, now, 0.05);
+      this.exhaustLowpass.frequency.setTargetAtTime(
+        (isThrottleActive ? 460 : 280) + normRpm * (isBoostActive ? 2150 : 1650),
+        now,
+        0.04
+      );
+
+      if (this.mechNoiseGain && this.mechNoiseFilter) {
+        this.mechNoiseFilter.frequency.setTargetAtTime(420 + normRpm * 1100, now, 0.05);
+        this.mechNoiseGain.gain.setTargetAtTime(
+          (0.06 + normRpm * 0.16) * (isThrottleActive ? 1.25 : 0.6),
+          now,
+          0.05
+        );
+      }
+
+      const movingFactor = speedKmh > 1.5 || isThrottleActive || gear === 'R' ? 1.0 : 0.54;
+      const targetGain = Math.min(0.42, (0.15 + normRpm * 0.21) * loadMult * movingFactor);
+      this.engineMasterGain.gain.setTargetAtTime(this.isMuted ? 0 : targetGain, now, 0.04);
     } else if (vehicleType === 'rover') {
       // Electric Dual-Motor Rover: Silky Harmonic EV Inverter Whine
       const normSpeed = Math.min(1.0, speedKmh / 180);
@@ -610,11 +658,12 @@ class ProceduralGameAudio {
     this.lastPopTime = now;
 
     const isBike = vehicleType === 'bike';
+    const isAtv = vehicleType === 'atv';
     const buffer = this.getNoiseBuffer();
 
     // 1. Sharp exhaust bang / crackle burst
     if (buffer) {
-      const popCount = isBike ? 1 : 2;
+      const popCount = isBike || isAtv ? 1 : 2;
       for (let p = 0; p < popCount; p++) {
         const t = now + p * 0.055;
         const src = this.ctx.createBufferSource();
@@ -622,13 +671,13 @@ class ProceduralGameAudio {
 
         const filter = this.ctx.createBiquadFilter();
         filter.type = 'bandpass';
-        filter.frequency.setValueAtTime(isBike ? 680 : 280 + p * 110, t);
+        filter.frequency.setValueAtTime(isBike ? 680 : isAtv ? 390 : 280 + p * 110, t);
         filter.Q.setValueAtTime(1.8, t);
 
         const gain = this.ctx.createGain();
-        const peak = Math.min(0.32, (isBike ? 0.22 : 0.26) * intensity * (p === 0 ? 1 : 0.65));
+        const peak = Math.min(0.32, (isBike ? 0.22 : isAtv ? 0.25 : 0.26) * intensity * (p === 0 ? 1 : 0.65));
         gain.gain.setValueAtTime(peak, t);
-        gain.gain.exponentialRampToValueAtTime(0.001, t + (isBike ? 0.065 : 0.095));
+        gain.gain.exponentialRampToValueAtTime(0.001, t + (isBike ? 0.065 : isAtv ? 0.085 : 0.095));
 
         src.connect(filter);
         filter.connect(gain);
@@ -641,8 +690,8 @@ class ProceduralGameAudio {
     const thump = this.ctx.createOscillator();
     const thumpGain = this.ctx.createGain();
     thump.type = 'triangle';
-    thump.frequency.setValueAtTime(isBike ? 185 : 115, now);
-    thump.frequency.exponentialRampToValueAtTime(isBike ? 68 : 38, now + 0.08);
+    thump.frequency.setValueAtTime(isBike ? 185 : isAtv ? 142 : 115, now);
+    thump.frequency.exponentialRampToValueAtTime(isBike ? 68 : isAtv ? 48 : 38, now + 0.08);
     thumpGain.gain.setValueAtTime(Math.min(0.24, 0.16 * intensity), now);
     thumpGain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
     thump.connect(thumpGain);
@@ -651,7 +700,7 @@ class ProceduralGameAudio {
     thump.stop(now + 0.1);
 
     // 3. BMW M5 subtle turbo wastegate "pssh" on shift/lift
-    if (!isBike && buffer && intensity >= 0.85) {
+    if (!isBike && !isAtv && buffer && intensity >= 0.85) {
       const bov = this.ctx.createBufferSource();
       bov.buffer = buffer;
       const bovFilter = this.ctx.createBiquadFilter();
@@ -779,13 +828,13 @@ class ProceduralGameAudio {
 
     filter.type = 'lowpass';
 
-    if (vehicleType === 'bike') {
-      // Crisp motorcycle electric horn
+    if (vehicleType === 'bike' || vehicleType === 'atv') {
+      // Crisp motorcycle / sport quad electric horn
       osc1.type = 'sawtooth';
       osc2.type = 'triangle';
-      osc1.frequency.setValueAtTime(587.33, now);
-      osc2.frequency.setValueAtTime(592.0, now);
-      filter.frequency.setValueAtTime(1600, now);
+      osc1.frequency.setValueAtTime(vehicleType === 'atv' ? 523.25 : 587.33, now);
+      osc2.frequency.setValueAtTime(vehicleType === 'atv' ? 528.0 : 592.0, now);
+      filter.frequency.setValueAtTime(1550, now);
       hornGain.gain.setValueAtTime(0.18, now);
       hornGain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
       osc1.connect(filter);

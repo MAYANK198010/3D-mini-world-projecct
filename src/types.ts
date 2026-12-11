@@ -7,7 +7,7 @@ export type GameMode = 'title' | 'playing' | 'map' | 'paused';
 
 export type ControlMode = 'pc' | 'mobile';
 
-export type CharacterSkinId = 'luffy' | 'maxim' | 'soldier' | 'classic';
+export type CharacterSkinId = 'luffy' | 'luffy_wano' | 'maxim' | 'soldier' | 'classic';
 
 export interface DeviceEnvironment {
   detectedPlatform: ControlMode;
@@ -26,7 +26,7 @@ export interface PlayerStats {
   zoneName: string;
   speedKmh: number;
   inVehicle: boolean;
-  vehicleType: 'car' | 'rover' | 'bike' | 'boat' | 'helicopter' | 'none';
+  vehicleType: 'car' | 'rover' | 'bike' | 'atv' | 'boat' | 'helicopter' | 'none';
   activeCharacter?: CharacterSkinId;
   nearDoorPrompt?: string | null;
   nearVehiclePrompt?: string | null;
@@ -50,12 +50,18 @@ export interface PlayerStats {
   onRaceTrack?: boolean;
   trackKmMark?: number;
   trackTotalKm?: number;
+  // Sea Swimming, Floating & Underwater Diving Telemetry
+  isSwimming?: boolean;
+  isUnderwater?: boolean;
+  swimState?: 'none' | 'float' | 'swim' | 'dive';
+  waterDepth?: number;
+  oxygen?: number;
 }
 
 export interface MapBlip {
   id: string;
   name: string;
-  type: 'safehouse' | 'park' | 'garage' | 'marina' | 'mountain' | 'mission' | 'custom' | 'car' | 'bike' | 'boat' | 'helicopter' | 'helipad';
+  type: 'safehouse' | 'park' | 'garage' | 'marina' | 'mountain' | 'mission' | 'custom' | 'car' | 'bike' | 'atv' | 'boat' | 'helicopter' | 'helipad';
   x: number;
   z: number;
   color: string;

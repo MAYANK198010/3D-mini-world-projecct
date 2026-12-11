@@ -67,7 +67,7 @@ export interface WorldProps {
 export interface DriveableVehicle {
   id: string;
   name: string;
-  type: 'car' | 'rover' | 'bike' | 'boat' | 'helicopter';
+  type: 'car' | 'rover' | 'bike' | 'atv' | 'boat' | 'helicopter';
   group: THREE.Group;
   bodyGroup: THREE.Group;
   frontLeftSteerPivot?: THREE.Group;
@@ -367,8 +367,8 @@ export function getTerrainElevation(x: number, z: number): number {
       const t = distOutsideCoast / 16;
       return 0.2 * (1.0 - t) - t * 0.9;
     }
-    // Submerged deep oceanic shelf (down to -6.5m depth under waves)
-    return -0.9 - Math.min(5.6, (distOutsideCoast - 16) * 0.08);
+    // Submerged deep oceanic shelf (down to -11.5m depth under waves for spacious underwater diving & marine exploration)
+    return -0.9 - Math.min(10.6, (distOutsideCoast - 16) * 0.14);
   }
 
   // Inside the Island Landmass:
@@ -419,7 +419,27 @@ export function getTerrainElevation(x: number, z: number): number {
     return 0.4 + rollingHills * paddockFade * coastFade;
   }
 
-  // 5. Safehouse Hill Slopes
+  // 5. Wano Coastal Dojo Sanctuary Plateau (x: 82, z: 122) — Graded 4.2m scenic highland terrace
+  const distWano = Math.hypot(x - 82, z - 122);
+  if (distWano < 30) {
+    const baseElev = 3.2 + Math.max(0, z - 110) * 0.02;
+    if (distWano < 21) return 4.2;
+    const t = (distWano - 21) / 9;
+    const smooth = t * t * (3 - 2 * t);
+    return 4.2 * (1 - smooth) + baseElev * smooth;
+  }
+
+  // 5B. Mount Chiliad Tactical Airbase & Off-Road ATV Park Plateau (x: 118, z: -136) — Graded 3.6m apron
+  const distAirbase = Math.hypot(x - 118, z - (-136));
+  if (distAirbase < 38) {
+    const baseElev = 1.6;
+    if (distAirbase < 27) return 3.6;
+    const t = (distAirbase - 27) / 11;
+    const smooth = t * t * (3 - 2 * t);
+    return 3.6 * (1 - smooth) + baseElev * smooth;
+  }
+
+  // 5C. Safehouse Hill Slopes
   if (z > 50 && z <= 110 && x > -25 && x <= 160) {
     return 3.2;
   }
@@ -777,6 +797,13 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
 
       // Gentle shoreline transparency fade right at the wet sand edge
       float alpha = smoothstep(0.25, 3.2, vCoastDist);
+      if (!gl_FrontFacing) {
+        // Looking UP from underwater: translucent sunlit aqua surface with bright Snell's window shimmer
+        vec3 upCol = mix(vec3(0.03, 0.28, 0.44), vec3(0.45, 0.88, 0.96), clamp(pow(max(dot(-N, V), 0.0), 1.6), 0.0, 1.0));
+        upCol += uSunColor * pow(max(dot(normalize(-N), L), 0.0), 8.0) * 0.45;
+        gl_FragColor = vec4(upCol, 0.62);
+        return;
+      }
       gl_FragColor = vec4(color, mix(0.84, 0.98, alpha));
     }
   `;
@@ -786,7 +813,8 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
     vertexShader: seaVertexShader,
     fragmentShader: seaFragmentShader,
     transparent: true,
-    depthWrite: true
+    depthWrite: true,
+    side: THREE.DoubleSide
   });
 
   // (A) Detailed 3D Coastal & Near-Ocean Wave Surface Mesh (900m x 900m around island)
@@ -2015,20 +2043,38 @@ function buildEnterableInfrastructureBuilding(
       pole.position.set(lx, 2.75, lz);
       worldGroup.add(pole);
 
+      // Solid streetlamp pole collider
+      colliders.push(
+        new THREE.Box3(
+          new THREE.Vector3(lx - 0.22, 0, lz - 0.22),
+          new THREE.Vector3(lx + 0.22, 5.6, lz + 0.22)
+        )
+      );
+
       const lampHead = new THREE.Mesh(sharedLampHeadGeo, lampLightMat);
       lampHead.position.set(lx + (lx < -10 ? 0.4 : -0.4), 5.4, lz);
       worldGroup.add(lampHead);
 
       // Coastal boulevard palm trees overlooking the ocean
       if (lx === -68.5) {
+        const palmX = lx - 2.0;
+        const palmZ = lz + 14;
         const trunk = new THREE.Mesh(sharedPalmTrunkGeo, sharedPalmTrunkMat);
-        trunk.position.set(lx - 2.0, 3.0, lz + 14);
+        trunk.position.set(palmX, 3.0, palmZ);
         trunk.rotation.z = (Math.random() - 0.5) * 0.15;
         worldGroup.add(trunk);
 
         const fronds = new THREE.Mesh(sharedFrondsGeo, sharedFrondsMat);
-        fronds.position.set(lx - 2.0, 6.2, lz + 14);
+        fronds.position.set(palmX, 6.2, palmZ);
         worldGroup.add(fronds);
+
+        // Solid palm trunk collider
+        colliders.push(
+          new THREE.Box3(
+            new THREE.Vector3(palmX - 0.42, 0, palmZ - 0.42),
+            new THREE.Vector3(palmX + 0.42, 6.5, palmZ + 0.42)
+          )
+        );
       }
     }
   });
@@ -2453,12 +2499,30 @@ function buildEnterableInfrastructureBuilding(
     type: 'swing'
   });
 
-  // Solid Collision Boxes for Safehouse Interior & Walls (World coords: center 18, 3.2, 82)
-  colliders.push(new THREE.Box3(new THREE.Vector3(18 - 12.3, 3.2, 82 - 6.2), new THREE.Vector3(18 - 11.7, 8.5, 82 + 16.2))); // West
-  colliders.push(new THREE.Box3(new THREE.Vector3(18 + 13.7, 3.2, 82 - 6.2), new THREE.Vector3(18 + 14.3, 8.5, 82 + 16.2))); // East
+  // Solid Collision Boxes for Safehouse Interior, Exterior Curtain Walls, Fountain, Planters & Furnishings (World center: 18, 3.2, 82)
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 - 12.3, 3.2, 82 - 6.2), new THREE.Vector3(18 - 11.7, 8.5, 82 + 16.2))); // West wall & ocean glass
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 + 13.7, 3.2, 82 - 6.2), new THREE.Vector3(18 + 14.3, 8.5, 82 + 16.2))); // East wall
   colliders.push(new THREE.Box3(new THREE.Vector3(18 - 12.3, 3.2, 82 - 6.2), new THREE.Vector3(18 - 2.5, 8.5, 82 - 5.7)));   // North Left
   colliders.push(new THREE.Box3(new THREE.Vector3(18 + 0.5, 3.2, 82 - 6.2), new THREE.Vector3(18 + 14.3, 8.5, 82 - 5.7)));    // North Right
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 - 12.3, 3.2, 82 + 15.7), new THREE.Vector3(18 + 14.3, 8.5, 82 + 16.3))); // South ocean view glass wall
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 + 3.2, 3.2, 82 + 14.8), new THREE.Vector3(18 + 14.0, 4.7, 82 + 15.3)));  // Poolside south glass railing
   colliders.push(new THREE.Box3(new THREE.Vector3(18 + 4.0, 3.2, 82 + 0.2), new THREE.Vector3(18 + 8.2, 4.5, 82 + 1.8)));     // Kitchen island
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 - 6.2, 3.2, 82 + 1.2), new THREE.Vector3(18 - 1.8, 4.4, 82 + 2.8)));     // Great room sofa
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 - 7.3, 3.2, 82 - 0.6), new THREE.Vector3(18 - 5.7, 4.4, 82 + 2.2)));     // Sofa chaise return
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 - 5.1, 3.2, 82 - 0.6), new THREE.Vector3(18 - 2.9, 4.1, 82 + 0.6)));     // Coffee table
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 + 11.6, 3.2, 82 - 5.9), new THREE.Vector3(18 + 13.4, 6.2, 82 - 4.7)));   // Built-in fridge
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 - 6.9, 3.2, 82 + 12.8), new THREE.Vector3(18 - 4.1, 4.8, 82 + 15.8)));   // Master King bed
+  // Motor Court Central Marble Fountain (world: 18, 3.2, 65)
+  colliders.push(new THREE.Box3(new THREE.Vector3(18 - 3.4, 3.2, 65 - 3.4), new THREE.Vector3(18 + 3.4, 5.4, 65 + 3.4)));
+  // Motor Court Royal Palm Planters (world: 6, 65 and 30, 65)
+  [-12, 12].forEach((px) => {
+    colliders.push(
+      new THREE.Box3(
+        new THREE.Vector3(18 + px - 1.55, 3.2, 65 - 1.55),
+        new THREE.Vector3(18 + px + 1.55, 10.8, 65 + 1.55)
+      )
+    );
+  });
 
   // Register Walkable Surface for Safehouse Interior & Infinity Deck
   walkableSurfaces.push({
@@ -2478,6 +2542,14 @@ function buildEnterableInfrastructureBuilding(
   pier.position.set(-78, 0.6, 45);
   pier.receiveShadow = true;
   worldGroup.add(pier);
+
+  // Solid underwater pier hull/pilings foundation (keeps swimmers from clipping through solid pier below deck!)
+  colliders.push(
+    new THREE.Box3(
+      new THREE.Vector3(-85, -12.0, 14),
+      new THREE.Vector3(-71, 0.95, 76)
+    )
+  );
 
   // Walkable Surface on top of the Pier so players can walk out to the Superyachts!
   walkableSurfaces.push({
@@ -2502,6 +2574,14 @@ function buildEnterableInfrastructureBuilding(
   safehouseDock.position.set(-72, 0.5, 86);
   safehouseDock.receiveShadow = true;
   worldGroup.add(safehouseDock);
+
+  // Solid underwater safehouse dock foundation
+  colliders.push(
+    new THREE.Box3(
+      new THREE.Vector3(-78, -12.0, 78),
+      new THREE.Vector3(-66, 0.78, 94)
+    )
+  );
 
   walkableSurfaces.push({
     minX: -78,
@@ -2814,6 +2894,10 @@ function buildEnterableInfrastructureBuilding(
     if (x <= -55 && z >= 25 && z <= 95) return false;
     // Clear of Mount Chiliad climbing ridge summit so cars/players can climb straight to the peak!
     if (Math.hypot(x - 95, z - (-55)) < 48) return false;
+    // Clear of Wano Coastal Dojo Sanctuary plateau
+    if (Math.hypot(x - 82, z - 122) < 28) return false;
+    // Clear of Mount Chiliad Tactical Airbase & Off-Road ATV Park
+    if (Math.hypot(x - 118, z - (-136)) < 36) return false;
     return true;
   }
 
@@ -2834,6 +2918,15 @@ function buildEnterableInfrastructureBuilding(
     foliageTint.setHSL(0.26 + Math.random() * 0.05, 0.28 + Math.random() * 0.12, 0.78 + Math.random() * 0.20);
     pineCanopyMesh.setColorAt(pineIdx, foliageTint);
     pineIdx++;
+
+    // Solid Ponderosa Pine Trunk Collider (prevents characters & vehicles from passing through trees!)
+    const trunkR = 0.44 * scale;
+    colliders.push(
+      new THREE.Box3(
+        new THREE.Vector3(fx - trunkR, fy - 0.5, fz - trunkR),
+        new THREE.Vector3(fx + trunkR, fy + 9.4 * scale, fz + trunkR)
+      )
+    );
   };
 
   const placeParkOak = (fx: number, fz: number, scale: number) => {
@@ -2849,6 +2942,15 @@ function buildEnterableInfrastructureBuilding(
     foliageTint.setHSL(0.24 + Math.random() * 0.06, 0.32 + Math.random() * 0.12, 0.76 + Math.random() * 0.22);
     oakCanopyMesh.setColorAt(oakIdx, foliageTint);
     oakIdx++;
+
+    // Solid Park Oak Trunk Collider
+    const trunkR = 0.42 * scale;
+    colliders.push(
+      new THREE.Box3(
+        new THREE.Vector3(fx - trunkR, fy - 0.5, fz - trunkR),
+        new THREE.Vector3(fx + trunkR, fy + 7.2 * scale, fz + trunkR)
+      )
+    );
   };
 
   // 1. Northern Ponderosa Pine Forest Grove (z: -118 to -182)
@@ -2899,6 +3001,16 @@ function buildEnterableInfrastructureBuilding(
     boulderDummy.rotation.set((Math.random() - 0.5) * 0.35, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.35);
     boulderDummy.updateMatrix();
     boulderMesh.setMatrixAt(boulderIdx++, boulderDummy.matrix);
+
+    // Solid Mossy Granite Boulder Collider (characters & vehicles cannot clip through rocks!)
+    const rockRx = 1.05 * bScale;
+    const rockRz = 0.96 * bScale;
+    colliders.push(
+      new THREE.Box3(
+        new THREE.Vector3(bx - rockRx, by - 0.4, bz - rockRz),
+        new THREE.Vector3(bx + rockRx, by + 1.48 * bScale, bz + rockRz)
+      )
+    );
   }
 
   // 5. Wild Lush & Fine Forest Grass Clusters (around Pine Groves, Safehouse Park Edge & Eastern Meadows)
@@ -2965,9 +3077,456 @@ function buildEnterableInfrastructureBuilding(
   worldGroup.add(fineGrassMesh);
 
   // 10B. Build the 100+ KM Grand Endurance Racing Track across the Extended Eastern Parkland!
-  const raceTrack = buildGrandRacingTrack(worldGroup, getTerrainElevation, createRealisticAsphaltTexture());
+  const raceTrack = buildGrandRacingTrack(worldGroup, getTerrainElevation, createRealisticAsphaltTexture(), colliders);
 
-  // 11. Driveable Vehicles Setup - Parked OUTSIDE Safehouse Motor Court, Across City, and Ocean Marina
+  // 10C. Wano Coastal Dojo Pavilion & Vermilion Torii Sanctuary (x: 82, z: 122, y: 4.2)
+  {
+    const wx = 82;
+    const wz = 122;
+    const wy = 4.2;
+    const wanoGroup = new THREE.Group();
+    wanoGroup.position.set(wx, wy, wz);
+
+    const vermilionMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.36, metalness: 0.1 });
+    const darkLacquerMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.3, metalness: 0.25 });
+    const goldAccentMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.25, metalness: 0.85 });
+    const cedarWoodMat = new THREE.MeshStandardMaterial({ color: 0x7c4a26, roughness: 0.72 });
+    const tatamiFloorMat = new THREE.MeshStandardMaterial({ color: 0xd6c38d, roughness: 0.85 });
+    const shojiGlowMat = new THREE.MeshStandardMaterial({
+      color: 0xfef3c7,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.55,
+      roughness: 0.5,
+    });
+    const stonePlinthMat = new THREE.MeshStandardMaterial({ map: forestRockTex, color: 0x9ca3af, roughness: 0.88 });
+    const gravelPlazaMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.94 });
+
+    // Zen Raked Gravel Courtyard Plaza (36m x 36m)
+    const plaza = new THREE.Mesh(new THREE.CylinderGeometry(20, 21.5, 0.3, 32), gravelPlazaMat);
+    plaza.position.y = 0.08;
+    plaza.receiveShadow = true;
+    wanoGroup.add(plaza);
+
+    // Stepping Stones leading West toward the Safehouse Highlands trail
+    for (let s = 0; s < 7; s++) {
+      const stone = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.05, 0.14, 10), stonePlinthMat);
+      stone.position.set(-18 + s * 2.2, 0.22, -10.5 + (s % 2 === 0 ? 0.3 : -0.3));
+      stone.receiveShadow = true;
+      wanoGroup.add(stone);
+    }
+
+    // Towering Vermilion Wano Torii Gate at Entrance (local x: -11, z: -10, facing West-Northwest)
+    const torii = new THREE.Group();
+    torii.position.set(-10.5, 0.2, -9.5);
+    torii.rotation.y = Math.PI * 0.25;
+    [-3.1, 3.1].forEach((px) => {
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.68, 1.1, 14), darkLacquerMat);
+      base.position.set(px, 0.55, 0);
+      base.castShadow = true;
+      torii.add(base);
+
+      const pillar = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.44, 7.6, 14), vermilionMat);
+      pillar.position.set(px, 4.3, 0);
+      pillar.castShadow = true;
+      torii.add(pillar);
+    });
+    // Lower Nuki tie beam + curved upper Kasagi lintel + gold plaque
+    const nuki = new THREE.Mesh(new THREE.BoxGeometry(8.8, 0.48, 0.42), vermilionMat);
+    nuki.position.set(0, 6.45, 0);
+    nuki.castShadow = true;
+    torii.add(nuki);
+
+    const kasagiBase = new THREE.Mesh(new THREE.BoxGeometry(10.2, 0.55, 0.72), vermilionMat);
+    kasagiBase.position.set(0, 8.05, 0);
+    kasagiBase.castShadow = true;
+    torii.add(kasagiBase);
+
+    const kasagiCap = new THREE.Mesh(new THREE.BoxGeometry(10.8, 0.34, 0.92), darkLacquerMat);
+    kasagiCap.position.set(0, 8.45, 0);
+    kasagiCap.castShadow = true;
+    torii.add(kasagiCap);
+
+    // Upturned traditional Wano roof tips
+    [-5.3, 5.3].forEach((tx) => {
+      const tip = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.36, 0.9), darkLacquerMat);
+      tip.position.set(tx, 8.66, 0);
+      tip.rotation.z = tx > 0 ? 0.34 : -0.34;
+      torii.add(tip);
+    });
+
+    const plaque = new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.35, 0.22), darkLacquerMat);
+    plaque.position.set(0, 7.25, 0);
+    torii.add(plaque);
+    const plaqueFrame = new THREE.Mesh(new THREE.BoxGeometry(0.9, 1.1, 0.26), goldAccentMat);
+    plaqueFrame.position.set(0, 7.25, 0);
+    torii.add(plaqueFrame);
+    wanoGroup.add(torii);
+
+    // Solid colliders for Torii gate pillars (transformed to world space)
+    const toriiCos = Math.cos(Math.PI * 0.25);
+    const toriiSin = Math.sin(Math.PI * 0.25);
+    [-3.1, 3.1].forEach((px) => {
+      const gpx = wx - 10.5 + px * toriiCos;
+      const gpz = wz - 9.5 - px * toriiSin;
+      colliders.push(
+        new THREE.Box3(
+          new THREE.Vector3(gpx - 0.72, wy, gpz - 0.72),
+          new THREE.Vector3(gpx + 0.72, wy + 8.6, gpz + 0.72)
+        )
+      );
+    });
+
+    // Raised Wano Dojo Main Pavilion (centered at local x: 4, z: 3)
+    const dx = 4;
+    const dz = 3;
+    const dojoDeckY = 1.1;
+
+    // Stone foundation plinth + polished cypress engawa + tatami dojo mat
+    const stoneBase = new THREE.Mesh(new THREE.BoxGeometry(16.4, 1.0, 13.4), stonePlinthMat);
+    stoneBase.position.set(dx, 0.5, dz);
+    stoneBase.castShadow = true;
+    stoneBase.receiveShadow = true;
+    wanoGroup.add(stoneBase);
+
+    const woodDeck = new THREE.Mesh(new THREE.BoxGeometry(16.8, 0.16, 13.8), cedarWoodMat);
+    woodDeck.position.set(dx, dojoDeckY, dz);
+    woodDeck.receiveShadow = true;
+    wanoGroup.add(woodDeck);
+
+    const tatamiMatMesh = new THREE.Mesh(new THREE.BoxGeometry(12.2, 0.06, 9.4), tatamiFloorMat);
+    tatamiMatMesh.position.set(dx, dojoDeckY + 0.1, dz);
+    tatamiMatMesh.receiveShadow = true;
+    wanoGroup.add(tatamiMatMesh);
+
+    // Walkable Dojo Floor Deck
+    walkableSurfaces.push({
+      minX: wx + dx - 8.4,
+      maxX: wx + dx + 8.4,
+      minZ: wz + dz - 6.9,
+      maxZ: wz + dz + 6.9,
+      baseHeight: wy + dojoDeckY + 0.12,
+    });
+
+    // Wide Wooden Entry Steps on Front (-Z face of Dojo)
+    for (let st = 0; st < 4; st++) {
+      const step = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.28, 0.75), cedarWoodMat);
+      step.position.set(dx, 0.24 + st * 0.26, dz - 7.1 - (3 - st) * 0.55);
+      step.castShadow = true;
+      step.receiveShadow = true;
+      wanoGroup.add(step);
+    }
+    walkableSurfaces.push({
+      minX: wx + dx - 2.9,
+      maxX: wx + dx + 2.9,
+      minZ: wz + dz - 9.2,
+      maxZ: wz + dz - 6.8,
+      baseHeight: wy + 0.15,
+      isStair: true,
+      stairAxis: 'z',
+      stairStartCoord: wz + dz - 9.2,
+      stairEndCoord: wz + dz - 6.8,
+      stairStartHeight: wy + 0.15,
+      stairEndHeight: wy + dojoDeckY + 0.12,
+    });
+
+    // 6 Solid Vermilion Structural Columns supporting Curved Pagoda Roof
+    const colPositions: [number, number][] = [
+      [dx - 6.6, dz - 5.2],
+      [dx + 6.6, dz - 5.2],
+      [dx - 6.6, dz],
+      [dx + 6.6, dz],
+      [dx - 6.6, dz + 5.2],
+      [dx + 6.6, dz + 5.2],
+    ];
+    colPositions.forEach(([cx, cz]) => {
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 5.2, 12), vermilionMat);
+      col.position.set(cx, dojoDeckY + 2.6, cz);
+      col.castShadow = true;
+      wanoGroup.add(col);
+      colliders.push(
+        new THREE.Box3(
+          new THREE.Vector3(wx + cx - 0.5, wy, wz + cz - 0.5),
+          new THREE.Vector3(wx + cx + 0.5, wy + dojoDeckY + 5.4, wz + cz + 0.5)
+        )
+      );
+    });
+
+    // Rear Shoji Sanctuary Wall + Katana Weapon Stand Display (solid back wall)
+    const backWall = new THREE.Mesh(new THREE.BoxGeometry(13.0, 4.6, 0.45), cedarWoodMat);
+    backWall.position.set(dx, dojoDeckY + 2.35, dz + 5.4);
+    backWall.castShadow = true;
+    wanoGroup.add(backWall);
+
+    const shojiPanel = new THREE.Mesh(new THREE.BoxGeometry(9.6, 3.2, 0.52), shojiGlowMat);
+    shojiPanel.position.set(dx, dojoDeckY + 2.4, dz + 5.4);
+    wanoGroup.add(shojiPanel);
+
+    colliders.push(
+      new THREE.Box3(
+        new THREE.Vector3(wx + dx - 6.7, wy, wz + dz + 5.0),
+        new THREE.Vector3(wx + dx + 6.7, wy + dojoDeckY + 5.2, wz + dz + 5.9)
+      )
+    );
+
+    // Tiered Swept Curved Wano Pagoda Roof (2 tiers + golden roof ridge ornament)
+    const lowerRoof = new THREE.Mesh(new THREE.ConeGeometry(13.2, 2.8, 4), darkLacquerMat);
+    lowerRoof.rotation.y = Math.PI / 4;
+    lowerRoof.scale.set(1.12, 1.0, 0.94);
+    lowerRoof.position.set(dx, dojoDeckY + 6.4, dz);
+    lowerRoof.castShadow = true;
+    wanoGroup.add(lowerRoof);
+
+    const upperGable = new THREE.Mesh(new THREE.BoxGeometry(10.4, 1.1, 7.6), vermilionMat);
+    upperGable.position.set(dx, dojoDeckY + 7.5, dz);
+    wanoGroup.add(upperGable);
+
+    const upperRoof = new THREE.Mesh(new THREE.ConeGeometry(8.8, 2.4, 4), darkLacquerMat);
+    upperRoof.rotation.y = Math.PI / 4;
+    upperRoof.scale.set(1.12, 1.0, 0.9);
+    upperRoof.position.set(dx, dojoDeckY + 9.0, dz);
+    upperRoof.castShadow = true;
+    wanoGroup.add(upperRoof);
+
+    const ridgeGold = new THREE.Mesh(new THREE.BoxGeometry(4.8, 0.42, 0.48), goldAccentMat);
+    ridgeGold.position.set(dx, dojoDeckY + 10.2, dz);
+    wanoGroup.add(ridgeGold);
+
+    // 4 Carved Stone Toro Lanterns around Courtyard (solid colliders)
+    const lanternCoords: [number, number][] = [
+      [-14.5, -5.5],
+      [-5.5, -13.5],
+      [-6.0, 10.5],
+      [14.5, -6.0],
+    ];
+    lanternCoords.forEach(([lx, lz]) => {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 1.85, 8), stonePlinthMat);
+      post.position.set(lx, 0.95, lz);
+      post.castShadow = true;
+      wanoGroup.add(post);
+      const fireBox = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.62), shojiGlowMat);
+      fireBox.position.set(lx, 2.1, lz);
+      wanoGroup.add(fireBox);
+      const cap = new THREE.Mesh(new THREE.ConeGeometry(0.76, 0.48, 6), stonePlinthMat);
+      cap.position.set(lx, 2.62, lz);
+      wanoGroup.add(cap);
+
+      colliders.push(
+        new THREE.Box3(
+          new THREE.Vector3(wx + lx - 0.55, wy, wz + lz - 0.55),
+          new THREE.Vector3(wx + lx + 0.55, wy + 3.0, wz + lz + 0.55)
+        )
+      );
+    });
+
+    // 4 Blossoming Sakura Cherry Trees framing the Wano Sanctuary (solid trunk colliders!)
+    const sakuraMat = new THREE.MeshStandardMaterial({ color: 0xf9a8d4, roughness: 0.78 });
+    const sakuraDeepMat = new THREE.MeshStandardMaterial({ color: 0xf472b6, roughness: 0.8 });
+    const sakuraCoords: [number, number, number][] = [
+      [-14.0, 6.5, 1.15],
+      [15.5, 11.0, 1.25],
+      [16.0, -11.5, 1.05],
+      [-2.0, 15.5, 1.2],
+    ];
+    sakuraCoords.forEach(([sx, sz, sc]) => {
+      const sTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.24 * sc, 0.42 * sc, 4.4 * sc, 8), cedarWoodMat);
+      sTrunk.position.set(sx, 2.2 * sc, sz);
+      sTrunk.castShadow = true;
+      wanoGroup.add(sTrunk);
+
+      const crown1 = new THREE.Mesh(new THREE.DodecahedronGeometry(2.6 * sc, 1), sakuraMat);
+      crown1.position.set(sx, 5.1 * sc, sz);
+      crown1.scale.set(1.25, 0.78, 1.15);
+      crown1.castShadow = true;
+      wanoGroup.add(crown1);
+
+      const crown2 = new THREE.Mesh(new THREE.DodecahedronGeometry(1.9 * sc, 1), sakuraDeepMat);
+      crown2.position.set(sx + 1.2 * sc, 4.6 * sc, sz - 0.7 * sc);
+      crown2.scale.set(1.1, 0.72, 1.1);
+      wanoGroup.add(crown2);
+
+      colliders.push(
+        new THREE.Box3(
+          new THREE.Vector3(wx + sx - 0.65 * sc, wy, wz + sz - 0.65 * sc),
+          new THREE.Vector3(wx + sx + 0.65 * sc, wy + 5.5 * sc, wz + sz + 0.65 * sc)
+        )
+      );
+    });
+
+    worldGroup.add(wanoGroup);
+  }
+
+  // 10D. Mount Chiliad Tactical Airbase Helipad & Off-Road ATV Stunt Park (x: 118, z: -136, y: 3.6)
+  {
+    const ax = 118;
+    const az = -136;
+    const ay = 3.6;
+    const airbaseGroup = new THREE.Group();
+    airbaseGroup.position.set(ax, ay, az);
+
+    const concretePadMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.86, metalness: 0.08 });
+    const hazardYellowMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45, metalness: 0.1 });
+    const tacticalOliveMat = new THREE.MeshStandardMaterial({ color: 0x3f4e3a, roughness: 0.72, metalness: 0.18 });
+    const darkSteelMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.35, metalness: 0.78 });
+    const dirtRampMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.92 });
+    const timberMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.8 });
+
+    // Reinforced Tactical Helipad Apron (22m x 22m centered at local x: 6, z: -2)
+    const padX = 6;
+    const padZ = -2;
+    const helipadSlab = new THREE.Mesh(new THREE.BoxGeometry(22, 0.35, 22), concretePadMat);
+    helipadSlab.position.set(padX, 0.14, padZ);
+    helipadSlab.receiveShadow = true;
+    airbaseGroup.add(helipadSlab);
+
+    walkableSurfaces.push({
+      minX: ax + padX - 11.2,
+      maxX: ax + padX + 11.2,
+      minZ: az + padZ - 11.2,
+      maxZ: az + padZ + 11.2,
+      baseHeight: ay + 0.32,
+    });
+
+    // Yellow Helipad Ring + Tactical "H" Marking
+    const ringGeo = new THREE.RingGeometry(7.2, 7.9, 36);
+    ringGeo.rotateX(-Math.PI / 2);
+    const ring = new THREE.Mesh(ringGeo, hazardYellowMat);
+    ring.position.set(padX, 0.34, padZ);
+    airbaseGroup.add(ring);
+
+    const hLeft = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.04, 6.2), hazardYellowMat);
+    hLeft.position.set(padX - 2.0, 0.34, padZ);
+    airbaseGroup.add(hLeft);
+    const hRight = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.04, 6.2), hazardYellowMat);
+    hRight.position.set(padX + 2.0, 0.34, padZ);
+    airbaseGroup.add(hRight);
+    const hMid = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.04, 0.95), hazardYellowMat);
+    hMid.position.set(padX, 0.34, padZ);
+    airbaseGroup.add(hMid);
+
+    // 4 Corner Aviation Perimeter Beacon Strobes
+    const amberBeaconMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+    [
+      [padX - 10.2, padZ - 10.2],
+      [padX + 10.2, padZ - 10.2],
+      [padX - 10.2, padZ + 10.2],
+      [padX + 10.2, padZ + 10.2],
+    ].forEach(([bx, bz]) => {
+      const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.32, 0.55, 8), darkSteelMat);
+      ped.position.set(bx, 0.42, bz);
+      airbaseGroup.add(ped);
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), amberBeaconMat);
+      bulb.position.set(bx, 0.78, bz);
+      airbaseGroup.add(bulb);
+    });
+
+    // Tactical Air Traffic Control & Radar Tower (local x: 18, z: -13, solid collider)
+    const tx = 18;
+    const tz = -13;
+    const towerBase = new THREE.Mesh(new THREE.BoxGeometry(5.4, 7.2, 5.4), concretePadMat);
+    towerBase.position.set(tx, 3.6, tz);
+    towerBase.castShadow = true;
+    towerBase.receiveShadow = true;
+    airbaseGroup.add(towerBase);
+
+    const towerCabin = new THREE.Mesh(
+      new THREE.CylinderGeometry(3.5, 2.9, 2.8, 8),
+      new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.12, metalness: 0.9, transparent: true, opacity: 0.82 })
+    );
+    towerCabin.position.set(tx, 8.6, tz);
+    airbaseGroup.add(towerCabin);
+
+    const towerRoof = new THREE.Mesh(new THREE.CylinderGeometry(3.9, 3.9, 0.45, 8), darkSteelMat);
+    towerRoof.position.set(tx, 10.2, tz);
+    airbaseGroup.add(towerRoof);
+
+    const radarMast = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.24, 3.2, 8), darkSteelMat);
+    radarMast.position.set(tx, 11.8, tz);
+    airbaseGroup.add(radarMast);
+
+    const radarDish = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.85, 0.25), hazardYellowMat);
+    radarDish.position.set(tx, 13.2, tz);
+    radarDish.rotation.y = 0.6;
+    airbaseGroup.add(radarDish);
+
+    colliders.push(
+      new THREE.Box3(
+        new THREE.Vector3(ax + tx - 3.0, ay, az + tz - 3.0),
+        new THREE.Vector3(ax + tx + 3.0, ay + 12.0, az + tz + 3.0)
+      )
+    );
+
+    // Armored Tactical Supply Hangar & Cargo Crates (local x: -15, z: -13, solid collider)
+    const hx = -15;
+    const hz = -13;
+    const hangar = new THREE.Mesh(new THREE.BoxGeometry(11.0, 4.6, 7.6), tacticalOliveMat);
+    hangar.position.set(hx, 2.3, hz);
+    hangar.castShadow = true;
+    hangar.receiveShadow = true;
+    airbaseGroup.add(hangar);
+
+    const hangarRoof = new THREE.Mesh(new THREE.BoxGeometry(11.8, 0.45, 8.4), darkSteelMat);
+    hangarRoof.position.set(hx, 4.8, hz);
+    airbaseGroup.add(hangarRoof);
+
+    colliders.push(
+      new THREE.Box3(
+        new THREE.Vector3(ax + hx - 5.7, ay, az + hz - 4.0),
+        new THREE.Vector3(ax + hx + 5.7, ay + 5.4, az + hz + 4.0)
+      )
+    );
+
+    // Reinforced Concrete Blast Barriers along North & East perimeter (solid colliders)
+    [-8, 0, 8].forEach((bx) => {
+      const barrier = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.5, 1.1), concretePadMat);
+      barrier.position.set(padX + bx, 0.75, padZ - 13.5);
+      barrier.castShadow = true;
+      airbaseGroup.add(barrier);
+      colliders.push(
+        new THREE.Box3(
+          new THREE.Vector3(ax + padX + bx - 2.7, ay, az + padZ - 14.2),
+          new THREE.Vector3(ax + padX + bx + 2.7, ay + 1.8, az + padZ - 12.8)
+        )
+      );
+    });
+
+    // Off-Road ATV Trailhead Wooden Arch & Stunt Jump Ramp (local x: -16, z: 12)
+    const rx = -16;
+    const rz = 6;
+    const rampGeo = new THREE.BoxGeometry(5.2, 0.45, 7.4);
+    const rampMesh = new THREE.Mesh(rampGeo, dirtRampMat);
+    rampMesh.position.set(rx, 0.92, rz);
+    rampMesh.rotation.x = -0.24; // Slopes smoothly upward toward +Z (toward Mount Chiliad!)
+    rampMesh.castShadow = true;
+    rampMesh.receiveShadow = true;
+    airbaseGroup.add(rampMesh);
+
+    // Side timber guide rails on the ATV stunt ramp
+    [-2.55, 2.55].forEach((sx) => {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.65, 7.4), timberMat);
+      rail.position.set(rx + sx, 1.05, rz);
+      rail.rotation.x = -0.24;
+      airbaseGroup.add(rail);
+    });
+
+    // Walkable / Drivable sloped surface on the ATV Stunt Ramp!
+    walkableSurfaces.push({
+      minX: ax + rx - 2.6,
+      maxX: ax + rx + 2.6,
+      minZ: az + rz - 3.6,
+      maxZ: az + rz + 3.6,
+      baseHeight: ay + 0.1,
+      isStair: true,
+      stairAxis: 'z',
+      stairStartCoord: az + rz - 3.6,
+      stairEndCoord: az + rz + 3.6,
+      stairStartHeight: ay + 0.1,
+      stairEndHeight: ay + 1.85,
+    });
+
+    worldGroup.add(airbaseGroup);
+  }
+
+  // 11. Driveable Vehicles Setup - Parked OUTSIDE Safehouse Motor Court, Across City, Airbase & Ocean Marina
   // Vehicle 1: BMW M5 Competition (Marina Bay Blue) - Parked OUTSIDE Safehouse in Front Motor Court (Stall 1)
   const bmwM5 = createBMWM5Mesh('BMW M5 Competition (Marina Bay Blue)', 0x1d4ed8);
   bmwM5.position.set(10, 3.25, 58); // Outside in open-air motor court (18m in front of house)
@@ -2985,6 +3544,15 @@ function buildEnterableInfrastructureBuilding(
   ninjaBike.group.rotation.y = Math.PI;
   worldGroup.add(ninjaBike.group);
   vehicles.push(ninjaBike);
+
+  // Vehicle 2B: Yamaha Raptor 700R Quad ATV - Parked OUTSIDE Safehouse Motor Court (Stall 3)
+  const raptorSafehouse = createYamahaRaptorATVMesh('Yamaha Raptor 700R ATV');
+  raptorSafehouse.position.set(25.5, 3.25, 58);
+  raptorSafehouse.heading = Math.PI;
+  raptorSafehouse.group.position.copy(raptorSafehouse.position);
+  raptorSafehouse.group.rotation.y = Math.PI;
+  worldGroup.add(raptorSafehouse.group);
+  vehicles.push(raptorSafehouse);
 
   // Vehicle 3: Luxury Ocean Superyacht (Oceanic Predator 50) - Parked at Marina Dock Pier
   const superYachtMarina = createSuperYachtMesh('Oceanic Predator 50 Superyacht', 0xf8fafc);
@@ -3025,8 +3593,8 @@ function buildEnterableInfrastructureBuilding(
   worldGroup.add(ninjaBike2.group);
   vehicles.push(ninjaBike2);
 
-  // Vehicle 8: Buckingham Swift Executive Luxury Helicopter - Parked on Safehouse Cliffside Helipad!
-  const swiftHelo = createHelicopterMesh('Buckingham Swift Executive Helicopter', 0x0f172a, 0xf59e0b);
+  // Vehicle 8: Kamov Ka-60 Kasatka Stealth Helicopter - Parked on Safehouse Cliffside Helipad!
+  const swiftHelo = createHelicopterMesh('Kamov Ka-60 Kasatka (Safehouse)', 0x0f172a, 0xf59e0b);
   swiftHelo.position.set(-6, 3.55, 72); // Parked on Safehouse Cliffside Helipad
   swiftHelo.heading = Math.PI; // Pointing South overlooking the ocean
   swiftHelo.group.position.copy(swiftHelo.position);
@@ -3034,14 +3602,41 @@ function buildEnterableInfrastructureBuilding(
   worldGroup.add(swiftHelo.group);
   vehicles.push(swiftHelo);
 
-  // Vehicle 9: AeroSpace Radar Patrol Helicopter - Parked on Downtown Skyscraper Roof Helipad
-  const radarHelo = createHelicopterMesh('AeroSpace Flight Radar Patrol Chopper', 0x1e3a8a, 0x38bdf8);
+  // Vehicle 9: Kamov Ka-60 Kasatka Patrol Helicopter - Parked on Downtown Skyscraper Roof Helipad
+  const radarHelo = createHelicopterMesh('Kamov Ka-60 Kasatka (AeroSpace Patrol)', 0x1e3a8a, 0x38bdf8);
   radarHelo.position.set(28, 58.7, 20); // Atop the 50m AeroSpace Flight & Radar Center roof
   radarHelo.heading = -Math.PI / 2; // Pointing West overlooking the city
   radarHelo.group.position.copy(radarHelo.position);
   radarHelo.group.rotation.y = -Math.PI / 2;
   worldGroup.add(radarHelo.group);
   vehicles.push(radarHelo);
+
+  // Vehicle 9B: Kamov Ka-60 Kasatka Tactical Airbase Chopper - Parked on Mount Chiliad Tactical Airbase Helipad!
+  const chiliadHelo = createHelicopterMesh('Kamov Ka-60 Kasatka (Chiliad Airbase)', 0x3f4e3a, 0xfacc15);
+  chiliadHelo.position.set(124, 3.92, -138);
+  chiliadHelo.heading = -Math.PI * 0.25;
+  chiliadHelo.group.position.copy(chiliadHelo.position);
+  chiliadHelo.group.rotation.y = -Math.PI * 0.25;
+  worldGroup.add(chiliadHelo.group);
+  vehicles.push(chiliadHelo);
+
+  // Vehicle 9C: Yamaha Raptor 700R Off-Road ATV - Parked at Mount Chiliad Airbase & Stunt Park!
+  const raptorChiliad = createYamahaRaptorATVMesh('Yamaha Raptor 700R (Chiliad Trail)');
+  raptorChiliad.position.set(102, 3.72, -124);
+  raptorChiliad.heading = 0; // Facing directly toward the stunt jump ramp & Mount Chiliad!
+  raptorChiliad.group.position.copy(raptorChiliad.position);
+  raptorChiliad.group.rotation.y = 0;
+  worldGroup.add(raptorChiliad.group);
+  vehicles.push(raptorChiliad);
+
+  // Vehicle 9D: Yamaha Raptor 700R Off-Road ATV - Parked at Wano Coastal Dojo Trailhead!
+  const raptorWano = createYamahaRaptorATVMesh('Yamaha Raptor 700R (Wano Trail)');
+  raptorWano.position.set(66, 4.35, 114);
+  raptorWano.heading = -Math.PI * 0.65;
+  raptorWano.group.position.copy(raptorWano.position);
+  raptorWano.group.rotation.y = -Math.PI * 0.65;
+  worldGroup.add(raptorWano.group);
+  vehicles.push(raptorWano);
 
   // Vehicle 10: 2025 BMW M5 Track Edition (Isle of Man Green) - Parked on 100KM Grand Circuit Starting Grid!
   const bmwM5Track = createBMWM5Mesh('2025 BMW M5 Track Edition (100KM Circuit)', 0x047857);
@@ -3060,6 +3655,15 @@ function buildEnterableInfrastructureBuilding(
   ninjaTrack.group.rotation.y = Math.PI;
   worldGroup.add(ninjaTrack.group);
   vehicles.push(ninjaTrack);
+
+  // Vehicle 12: Yamaha Raptor 700R Paddock Edition - Parked at 100KM Circuit Paddock!
+  const raptorTrack = createYamahaRaptorATVMesh('Yamaha Raptor 700R (Circuit Paddock)');
+  raptorTrack.position.set(248, getTerrainElevation(248, 16) + 0.15, 16);
+  raptorTrack.heading = Math.PI;
+  raptorTrack.group.position.copy(raptorTrack.position);
+  raptorTrack.group.rotation.y = Math.PI;
+  worldGroup.add(raptorTrack.group);
+  vehicles.push(raptorTrack);
 
   // 12. Map Blips (Icons shown on GTA Minimap and Pause Map)
   const blips: MapBlip[] = [
@@ -3083,21 +3687,39 @@ function buildEnterableInfrastructureBuilding(
     },
     {
       id: 'blip_helo_safehouse',
-      name: 'Buckingham Swift Helicopter',
+      name: 'Kamov Ka-60 Kasatka (Safehouse)',
       type: 'helicopter',
       x: -6,
       z: 72,
       color: '#f59e0b',
-      description: 'Twin-turboshaft executive luxury helicopter parked on your private Safehouse Cliffside Helipad. Press [F] to enter and take flight!'
+      description: 'Twin-turboshaft Kamov Ka-60 Kasatka stealth helicopter with shrouded Fenestron tail rotor parked on your Safehouse Helipad.'
     },
     {
       id: 'blip_helo_downtown',
-      name: 'AeroSpace Radar Patrol Chopper',
+      name: 'Kamov Ka-60 Kasatka (AeroSpace)',
       type: 'helicopter',
       x: 28,
       z: 20,
       color: '#38bdf8',
-      description: 'High-altitude patrol helicopter parked atop the AeroSpace Flight & Radar Center roof helipad.'
+      description: 'High-altitude Kamov Ka-60 patrol helicopter parked atop the AeroSpace Flight & Radar Center roof helipad.'
+    },
+    {
+      id: 'blip_chiliad_airbase',
+      name: 'Mount Chiliad Tactical Airbase & ATV Park',
+      type: 'helipad',
+      x: 118,
+      z: -136,
+      color: '#eab308',
+      description: 'Reinforced foothills military helipad hosting a flyable Kamov Ka-60 Kasatka, radar control tower, and Yamaha Raptor ATV stunt ramp park.'
+    },
+    {
+      id: 'blip_wano_dojo',
+      name: 'Wano Coastal Dojo & Torii Shrine',
+      type: 'park',
+      x: 82,
+      z: 122,
+      color: '#f43f5e',
+      description: 'Scenic highland sanctuary featuring a towering vermilion Wano Torii gate, timber pagoda dojo, blossoming sakura trees, and Yamaha Raptor ATV trailhead.'
     },
     {
       id: 'blip_m5_safehouse',
@@ -3116,6 +3738,15 @@ function buildEnterableInfrastructureBuilding(
       z: 58,
       color: '#22c55e',
       description: 'Supercharged 14,000 RPM Kawasaki Ninja parked outside in your Safehouse front motor court.'
+    },
+    {
+      id: 'blip_atv_safehouse',
+      name: 'Yamaha Raptor 700R Quad ATV',
+      type: 'atv',
+      x: 25.5,
+      z: 58,
+      color: '#f97316',
+      description: 'High-torque 686cc Yamaha Raptor off-road quad ATV parked at your Safehouse motor court for climbing Mount Chiliad and beach dunes.'
     },
     {
       id: 'blip_yacht_marina',
@@ -4129,131 +4760,48 @@ export function createHelicopterMesh(
   const rotorBladeMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.35, metalness: 0.6 });
   const yellowTipMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 });
 
-  // 1. Aerodynamic Main Fuselage / Cabin
+  const fallbackGroup = new THREE.Group();
+  bodyGroup.add(fallbackGroup);
+
+  // 1. Lightweight Procedural Fallback Fuselage (replaced automatically when Kamov Ka-60 Kasatka GLB loads)
   const cabinGeo = new THREE.BoxGeometry(2.1, 1.85, 4.4);
   const cabin = new THREE.Mesh(cabinGeo, bodyMat);
   cabin.position.set(0, 1.45, 0.2);
   cabin.castShadow = true;
-  bodyGroup.add(cabin);
+  fallbackGroup.add(cabin);
 
-  // Aerodynamic curved nose cone
   const noseGeo = new THREE.ConeGeometry(1.05, 1.8, 16);
   noseGeo.rotateX(Math.PI / 2);
   const nose = new THREE.Mesh(noseGeo, bodyMat);
   nose.position.set(0, 1.35, 2.8);
   nose.scale.set(1.0, 0.85, 1.0);
-  bodyGroup.add(nose);
+  fallbackGroup.add(nose);
 
-  // Luxury Gold / Accent Bodyside Beltline
   const stripeGeo = new THREE.BoxGeometry(2.14, 0.08, 4.2);
   const stripe = new THREE.Mesh(stripeGeo, accentMat);
   stripe.position.set(0, 1.25, 0.2);
-  bodyGroup.add(stripe);
+  fallbackGroup.add(stripe);
 
-  // 2. Wrap-Around Panoramic Cockpit Canopy
   const canopyGeo = new THREE.SphereGeometry(1.15, 16, 16, 0, Math.PI * 2, 0, Math.PI * 0.45);
   const canopy = new THREE.Mesh(canopyGeo, glassMat);
   canopy.position.set(0, 1.55, 1.7);
   canopy.scale.set(0.92, 0.82, 1.35);
-  bodyGroup.add(canopy);
+  fallbackGroup.add(canopy);
 
-  // Cabin Side Windows (Tinted Executive Glazing)
-  [-1.07, 1.07].forEach(wx => {
-    const sideGlass = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.75), glassMat);
-    sideGlass.rotateY(wx > 0 ? Math.PI / 2 : -Math.PI / 2);
-    sideGlass.position.set(wx, 1.55, 0.1);
-    bodyGroup.add(sideGlass);
-  });
-
-  // Cockpit Pilot Seats
-  [-0.45, 0.45].forEach(sx => {
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.65, 0.55), leatherMat);
-    seat.position.set(sx, 1.05, 1.4);
-    bodyGroup.add(seat);
-
-    const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.25, 0.15), leatherMat);
-    headrest.position.set(sx, 1.5, 1.2);
-    bodyGroup.add(headrest);
-  });
-
-  // Cockpit Flight Control Console & Glowing Glass Cockpit Displays
-  const consoleGeo = new THREE.BoxGeometry(1.2, 0.55, 0.45);
-  const flightConsole = new THREE.Mesh(consoleGeo, darkTrimMat);
-  flightConsole.position.set(0, 1.15, 2.1);
-  flightConsole.rotation.x = -Math.PI / 6;
-  bodyGroup.add(flightConsole);
-
-  [-0.35, 0.35].forEach(mx => {
-    const mfdScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.32, 0.22),
-      new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
-    );
-    mfdScreen.position.set(mx, 1.28, 2.05);
-    mfdScreen.rotation.x = -Math.PI / 6;
-    bodyGroup.add(mfdScreen);
-  });
-
-  // Cyclic Flight Sticks
-  [-0.45, 0.45].forEach(cx => {
-    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.35, 8), titaniumMat);
-    stick.position.set(cx, 1.05, 1.7);
-    stick.rotation.x = -0.2;
-    bodyGroup.add(stick);
-  });
-
-  // 3. Roof Turboshaft Engine Cowling & Jet Exhausts
-  const engineFairingGeo = new THREE.BoxGeometry(1.6, 0.75, 2.8);
-  const engineFairing = new THREE.Mesh(engineFairingGeo, bodyMat);
-  engineFairing.position.set(0, 2.55, 0.1);
-  bodyGroup.add(engineFairing);
-
-  // Twin Stainless Turbine Exhaust Nozzles (Angled Aft)
-  [-0.45, 0.45].forEach(ex => {
-    const exhaust = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.18, 0.22, 0.6, 12).rotateX(Math.PI / 3),
-      chromeMat
-    );
-    exhaust.position.set(ex, 2.55, -1.35);
-    bodyGroup.add(exhaust);
-  });
-
-  // 4. Extended Tail Boom & Empennage
   const boomGeo = new THREE.CylinderGeometry(0.24, 0.55, 6.5, 12);
   boomGeo.rotateX(Math.PI / 2);
   const tailBoom = new THREE.Mesh(boomGeo, bodyMat);
   tailBoom.position.set(0, 1.65, -4.8);
   tailBoom.castShadow = true;
-  bodyGroup.add(tailBoom);
+  fallbackGroup.add(tailBoom);
 
-  // Vertical Tail Fin
   const finGeo = new THREE.BoxGeometry(0.14, 1.9, 1.1);
   const tailFin = new THREE.Mesh(finGeo, bodyMat);
   tailFin.position.set(0, 2.45, -7.8);
   tailFin.rotation.x = -0.32;
-  bodyGroup.add(tailFin);
+  fallbackGroup.add(tailFin);
 
-  // Horizontal Stabilizer Fins
-  const hStabGeo = new THREE.BoxGeometry(2.4, 0.08, 0.6);
-  const hStab = new THREE.Mesh(hStabGeo, bodyMat);
-  hStab.position.set(0, 1.85, -7.2);
-  bodyGroup.add(hStab);
-
-  // Endplate Vertical Winglets
-  [-1.2, 1.2].forEach(wx => {
-    const winglet = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.55, 0.45), accentMat);
-    winglet.position.set(wx, 1.85, -7.2);
-    bodyGroup.add(winglet);
-  });
-
-  // Top Strobe Beacon (Emissive LED)
-  const beaconBulb = new THREE.Mesh(
-    new THREE.SphereGeometry(0.14, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0xef4444 })
-  );
-  beaconBulb.position.set(0, 3.45, -8.1);
-  bodyGroup.add(beaconBulb);
-
-  // 5. Anti-Torque Tail Rotor
+  // 5. Anti-Torque Shrouded Fenestron Tail Rotor (`tailRotor`)
   const tailRotor = new THREE.Group();
   tailRotor.position.set(0.18, 2.55, -8.0);
   bodyGroup.add(tailRotor);
@@ -4308,52 +4856,196 @@ export function createHelicopterMesh(
     mainRotor.add(bladeGroup);
   }
 
-  // 7. Tubular Landing Skids & Arched Cross Struts
-  const skidMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.3, metalness: 0.85 });
-  [-1.15, 1.15].forEach(sx => {
-    const skidGeo = new THREE.CylinderGeometry(0.065, 0.065, 5.8, 12);
-    skidGeo.rotateX(Math.PI / 2);
-    const skid = new THREE.Mesh(skidGeo, skidMat);
-    skid.position.set(sx, 0.12, 0.3);
-    skid.castShadow = true;
-    bodyGroup.add(skid);
+  // Load Real Uploaded Kamov Ka-60 Kasatka Stealth Helicopter GLB and split its 4-blade main rotor for live spin!
+  loadKamovHeloTemplate()
+    .then((template) => {
+      const model = template.clone(true);
+      const kamovScale = 0.94;
+      model.scale.setScalar(kamovScale);
+      model.updateMatrixWorld(true);
 
-    const bowGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.8, 12);
-    bowGeo.rotateX(Math.PI / 3);
-    const bow = new THREE.Mesh(bowGeo, skidMat);
-    bow.position.set(sx, 0.42, 3.1);
-    bodyGroup.add(bow);
+      const box = new THREE.Box3().setFromObject(model);
+      const yOffset = -box.min.y;
+      const xOffset = -(box.min.x + box.max.x) * 0.5;
+      model.position.set(xOffset, yOffset, 0);
+      model.updateMatrixWorld(true);
 
-    [-1.0, 1.4].forEach(sz => {
-      const strutGeo = new THREE.CylinderGeometry(0.045, 0.045, 0.85, 8);
-      strutGeo.rotateZ(sx > 0 ? -Math.PI / 6 : Math.PI / 6);
-      const strut = new THREE.Mesh(strutGeo, skidMat);
-      strut.position.set(sx > 0 ? sx - 0.2 : sx + 0.2, 0.48, sz);
-      bodyGroup.add(strut);
+      // Rotor mast world coordinates in local bodyGroup space (verified from Object_3 blade vertices)
+      const mastX = 0.015 * kamovScale + xOffset;
+      const mastY = 2.044 * kamovScale + yOffset;
+      const mastZ = -0.231 * kamovScale;
+
+      const rotorMeshesToAdd: THREE.Mesh[] = [];
+      const vA = new THREE.Vector3();
+      const vB = new THREE.Vector3();
+      const vC = new THREE.Vector3();
+
+      model.traverse((child) => {
+        if (!(child as THREE.Mesh).isMesh) return;
+        const mesh = child as THREE.Mesh;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+
+        // Tune PBR materials cleanly
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((m) => {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.envMapIntensity = 0.85;
+            if (m.roughness < 0.2 && m.metalness < 0.2) m.roughness = 0.45;
+            m.needsUpdate = true;
+          }
+        });
+
+        // Split the 4-blade Main Rotor geometry out of Object_3 (triangles near top rotor disc, excluding rear tail fin!)
+        const geo = mesh.geometry as THREE.BufferGeometry;
+        const pos = geo.attributes.position as THREE.BufferAttribute | undefined;
+        if (!pos) return;
+
+        // Check if this mesh spans the rotor blade width (|worldX| > 4.0)
+        const meshBox = new THREE.Box3().setFromObject(mesh);
+        if (meshBox.max.x - meshBox.min.x > 8.0) {
+          const nonIndexed = geo.index ? geo.toNonIndexed() : geo.clone();
+          const nPos = nonIndexed.attributes.position as THREE.BufferAttribute;
+          const nNorm = nonIndexed.attributes.normal as THREE.BufferAttribute | undefined;
+          const nUv = nonIndexed.attributes.uv as THREE.BufferAttribute | undefined;
+
+          const bodyPos: number[] = [];
+          const bodyNorm: number[] = [];
+          const bodyUv: number[] = [];
+          const rotPos: number[] = [];
+          const rotNorm: number[] = [];
+          const rotUv: number[] = [];
+
+          const invMat = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
+          const normalMat = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+          const nTmp = new THREE.Vector3();
+
+          for (let i = 0; i < nPos.count; i += 3) {
+            vA.fromBufferAttribute(nPos, i).applyMatrix4(mesh.matrixWorld);
+            vB.fromBufferAttribute(nPos, i + 1).applyMatrix4(mesh.matrixWorld);
+            vC.fromBufferAttribute(nPos, i + 2).applyMatrix4(mesh.matrixWorld);
+
+            const cy = (vA.y + vB.y + vC.y) / 3;
+            const cz = (vA.z + vB.z + vC.z) / 3;
+            const maxAbsX = Math.max(Math.abs(vA.x), Math.abs(vB.x), Math.abs(vC.x));
+
+            // Rotor blades & hub disc sit above y = mastY - 0.14 and forward of tail fin (cz > -6.5 * kamovScale)
+            const isRotorTri =
+              cz > -6.5 * kamovScale &&
+              ((cy > mastY - 0.14 && cy < mastY + 0.25) || (maxAbsX > 1.85 * kamovScale && cy > mastY - 0.25));
+
+            if (isRotorTri) {
+              // Store rotor triangle in mainRotor local coordinates (centered on mastX, mastY, mastZ)
+              const verts = [vA, vB, vC];
+              for (let k = 0; k < 3; k++) {
+                rotPos.push(verts[k].x - mastX, verts[k].y - mastY, verts[k].z - mastZ);
+                if (nNorm) {
+                  nTmp.fromBufferAttribute(nNorm, i + k).applyMatrix3(normalMat).normalize();
+                  rotNorm.push(nTmp.x, nTmp.y, nTmp.z);
+                }
+                if (nUv) {
+                  rotUv.push(nUv.getX(i + k), nUv.getY(i + k));
+                }
+              }
+            } else {
+              // Keep fuselage triangle in original mesh local coordinates
+              const verts = [vA, vB, vC];
+              for (let k = 0; k < 3; k++) {
+                const lv = verts[k].clone().applyMatrix4(invMat);
+                bodyPos.push(lv.x, lv.y, lv.z);
+                if (nNorm) {
+                  bodyNorm.push(nNorm.getX(i + k), nNorm.getY(i + k), nNorm.getZ(i + k));
+                }
+                if (nUv) {
+                  bodyUv.push(nUv.getX(i + k), nUv.getY(i + k));
+                }
+              }
+            }
+          }
+
+          if (rotPos.length > 0 && bodyPos.length > 0) {
+            const newBodyGeo = new THREE.BufferGeometry();
+            newBodyGeo.setAttribute('position', new THREE.Float32BufferAttribute(bodyPos, 3));
+            if (bodyNorm.length > 0) newBodyGeo.setAttribute('normal', new THREE.Float32BufferAttribute(bodyNorm, 3));
+            else newBodyGeo.computeVertexNormals();
+            if (bodyUv.length > 0) newBodyGeo.setAttribute('uv', new THREE.Float32BufferAttribute(bodyUv, 2));
+            mesh.geometry = newBodyGeo;
+
+            const rotorGeo = new THREE.BufferGeometry();
+            rotorGeo.setAttribute('position', new THREE.Float32BufferAttribute(rotPos, 3));
+            if (rotNorm.length > 0) rotorGeo.setAttribute('normal', new THREE.Float32BufferAttribute(rotNorm, 3));
+            else rotorGeo.computeVertexNormals();
+            if (rotUv.length > 0) rotorGeo.setAttribute('uv', new THREE.Float32BufferAttribute(rotUv, 2));
+
+            const rotorMesh = new THREE.Mesh(rotorGeo, mesh.material);
+            rotorMesh.castShadow = true;
+            rotorMeshesToAdd.push(rotorMesh);
+          }
+          nonIndexed.dispose();
+        }
+      });
+
+      // Replace fallback procedural fuselage with real Kamov Ka-60 Kasatka!
+      bodyGroup.remove(fallbackGroup);
+      bodyGroup.add(model);
+
+      // Re-mount mainRotor with the split real Ka-60 4-blade main rotor + subtle rotor blur disc
+      if (rotorMeshesToAdd.length > 0) {
+        mainRotor.clear();
+        mainRotor.position.set(mastX, mastY, mastZ);
+        rotorMeshesToAdd.forEach((rm) => mainRotor.add(rm));
+
+        const blurDisc = new THREE.Mesh(
+          new THREE.RingGeometry(0.55, 6.2 * kamovScale, 36),
+          new THREE.MeshBasicMaterial({
+            color: 0x0f172a,
+            transparent: true,
+            opacity: 0.12,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        blurDisc.rotation.x = -Math.PI / 2;
+        blurDisc.position.y = 0.02;
+        mainRotor.add(blurDisc);
+      }
+
+      // Mount authentic 8-blade Shrouded Fenestron Tail Rotor inside the Ka-60 tail duct
+      tailRotor.clear();
+      tailRotor.position.set(0, 0.88 * kamovScale + yOffset, -8.28 * kamovScale);
+      const fenHub = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.14, 0.14, 0.22, 12).rotateZ(Math.PI / 2),
+        titaniumMat
+      );
+      tailRotor.add(fenHub);
+      for (let b = 0; b < 8; b++) {
+        const ang = (b / 8) * Math.PI * 2;
+        const blade = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.44, 0.1), carbonMat);
+        blade.position.set(0, Math.cos(ang) * 0.25, Math.sin(ang) * 0.25);
+        blade.rotation.x = ang;
+        tailRotor.add(blade);
+      }
+
+      // Aviation Nav Lights & Tail Strobe Beacon matched cleanly to Kamov Ka-60 hull
+      const portLed = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+      portLed.position.set(-1.35 * kamovScale, 0.45 * kamovScale + yOffset, 0.3 * kamovScale);
+      bodyGroup.add(portLed);
+
+      const starLed = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 8), new THREE.MeshBasicMaterial({ color: 0x22c55e }));
+      starLed.position.set(1.35 * kamovScale, 0.45 * kamovScale + yOffset, 0.3 * kamovScale);
+      bodyGroup.add(starLed);
+
+      const tailStrobe = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+      tailStrobe.position.set(0, 2.75 * kamovScale + yOffset, -8.8 * kamovScale);
+      bodyGroup.add(tailStrobe);
+
+      const noseLandingLed = new THREE.Mesh(new THREE.SphereGeometry(0.13, 8, 8), new THREE.MeshBasicMaterial({ color: 0xf8fafc }));
+      noseLandingLed.position.set(0, 0.02 * kamovScale + yOffset, 4.15 * kamovScale);
+      bodyGroup.add(noseLandingLed);
+    })
+    .catch((err) => {
+      console.warn('Kamov Ka-60 Kasatka GLB fallback active:', err);
     });
-  });
-
-  // 8. Aviation Navigation Lights (Emissive LED bulbs)
-  const portBulb = new THREE.Mesh(
-    new THREE.SphereGeometry(0.1, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0xef4444 })
-  );
-  portBulb.position.set(-1.25, 0.4, 0.2);
-  bodyGroup.add(portBulb);
-
-  const starBulb = new THREE.Mesh(
-    new THREE.SphereGeometry(0.1, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0x22c55e })
-  );
-  starBulb.position.set(1.25, 0.4, 0.2);
-  bodyGroup.add(starBulb);
-
-  const searchLens = new THREE.Mesh(
-    new THREE.SphereGeometry(0.16, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0xf8fafc })
-  );
-  searchLens.position.set(0, 0.55, 2.42);
-  bodyGroup.add(searchLens);
 
   return {
     id: `helo_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -4366,9 +5058,9 @@ export function createHelicopterMesh(
     velocity: new THREE.Vector3(),
     heading: 0,
     speed: 0,
-    maxSpeed: 45, // ~162 km/h
-    accel: 20,
-    turnSpeed: 1.8,
+    maxSpeed: 48, // ~173 km/h stealth cruise
+    accel: 22,
+    turnSpeed: 1.9,
     headlights,
     steerAngle: 0,
     suspensionPitch: 0,
@@ -4389,5 +5081,165 @@ export function createHelicopterMesh(
     rollAngle: 0,
     isFlying: false,
     isGrounded: true
+  };
+}
+
+// Cached GLB Loader for Kamov Ka-60 Kasatka Stealth Helicopter
+let kamovHeloTemplatePromise: Promise<THREE.Group> | null = null;
+
+function loadKamovHeloTemplate(): Promise<THREE.Group> {
+  if (!kamovHeloTemplatePromise) {
+    const loader = new GLTFLoader();
+    const modelUrl = new URL('./assets/models/kamov_ka-60_kasatka.glb', window.location.href).href;
+    kamovHeloTemplatePromise = fetch(modelUrl)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${modelUrl}`);
+        return res.arrayBuffer();
+      })
+      .then(
+        (buffer) =>
+          new Promise<THREE.Group>((resolve, reject) => {
+            loader.parse(
+              buffer,
+              '',
+              (gltf) => resolve(gltf.scene),
+              (err) => reject(err)
+            );
+          })
+      )
+      .catch((err) => {
+        kamovHeloTemplatePromise = null;
+        throw err;
+      });
+  }
+  return kamovHeloTemplatePromise;
+}
+
+// Cached GLB Loader for Yamaha Raptor 700R Off-Road Quad ATV
+let yamahaRaptorTemplatePromise: Promise<THREE.Group> | null = null;
+
+function loadYamahaRaptorTemplate(): Promise<THREE.Group> {
+  if (!yamahaRaptorTemplatePromise) {
+    const loader = new GLTFLoader();
+    const modelUrl = new URL('./assets/models/yamaha_raptor_atv/source/model.glb', window.location.href).href;
+    yamahaRaptorTemplatePromise = fetch(modelUrl)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${modelUrl}`);
+        return res.arrayBuffer();
+      })
+      .then(
+        (buffer) =>
+          new Promise<THREE.Group>((resolve, reject) => {
+            loader.parse(
+              buffer,
+              '',
+              (gltf) => resolve(gltf.scene),
+              (err) => reject(err)
+            );
+          })
+      )
+      .catch((err) => {
+        yamahaRaptorTemplatePromise = null;
+        throw err;
+      });
+  }
+  return yamahaRaptorTemplatePromise;
+}
+
+// Yamaha Raptor 700R Off-Road Quad ATV (Real 3D GLB Model with Grounded Knobby Tires & Trail Lighting)
+function createYamahaRaptorATVMesh(customName = 'Yamaha Raptor 700R ATV'): DriveableVehicle {
+  const group = new THREE.Group();
+  const bodyGroup = new THREE.Group();
+  group.add(bodyGroup);
+
+  const wheels: THREE.Object3D[] = [];
+  const headlights: THREE.SpotLight[] = [];
+
+  // Lightweight placeholder while Yamaha Raptor GLB streams in
+  const placeholder = new THREE.Group();
+  const frame = new THREE.Mesh(
+    new THREE.BoxGeometry(1.1, 0.55, 1.9),
+    new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.32, metalness: 0.55 })
+  );
+  frame.position.set(0, 0.52, 0);
+  frame.castShadow = true;
+  placeholder.add(frame);
+  bodyGroup.add(placeholder);
+
+  loadYamahaRaptorTemplate()
+    .then((template) => {
+      const model = template.clone(true);
+      const scaleFactor = 1.14; // Real-world Yamaha Raptor 700R: ~1.44m wide, 1.23m tall, 2.27m long
+      model.scale.setScalar(scaleFactor);
+      model.updateMatrixWorld(true);
+
+      model.traverse((child) => {
+        if (!(child as THREE.Mesh).isMesh) return;
+        const mesh = child as THREE.Mesh;
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        mats.forEach((m) => {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            m.envMapIntensity = 0.82;
+            if (m.roughness < 0.25 && m.metalness < 0.2) m.roughness = 0.42;
+            m.needsUpdate = true;
+          }
+        });
+      });
+
+      const bbox = new THREE.Box3().setFromObject(model);
+      const xOffset = -(bbox.min.x + bbox.max.x) * 0.5;
+      const yOffset = -bbox.min.y - 0.14; // Flush on terrain compensating for +0.15 groundY clearance
+      const zOffset = -(bbox.min.z + bbox.max.z) * 0.5;
+      model.position.set(xOffset, yOffset, zOffset);
+
+      bodyGroup.remove(placeholder);
+      bodyGroup.add(model);
+
+      // Twin Front Off-Road LED Headlight Lenses & Rear Red Brake Lamp
+      const ledWhiteMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
+      [-0.24, 0.24].forEach((lx) => {
+        const headLens = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.06), ledWhiteMat);
+        headLens.position.set(lx, 0.72, 0.86);
+        bodyGroup.add(headLens);
+      });
+      const tailLed = new THREE.Mesh(
+        new THREE.BoxGeometry(0.28, 0.08, 0.05),
+        new THREE.MeshBasicMaterial({ color: 0xef4444 })
+      );
+      tailLed.position.set(0, 0.76, -0.98);
+      bodyGroup.add(tailLed);
+    })
+    .catch((err) => {
+      console.warn('Yamaha Raptor ATV GLB fallback active:', err);
+    });
+
+  return {
+    id: `atv_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+    name: customName,
+    type: 'atv',
+    group,
+    bodyGroup,
+    wheels,
+    position: group.position,
+    velocity: new THREE.Vector3(),
+    heading: 0,
+    speed: 0,
+    maxSpeed: 36, // ~130 km/h high-torque off-road quad
+    accel: 24,
+    turnSpeed: 2.85,
+    headlights,
+    steerAngle: 0,
+    suspensionPitch: 0,
+    suspensionRoll: 0,
+    suspensionBounce: 0,
+    gear: '1',
+    rpm: 1400,
+    driftSlip: 0,
+    slipAngle: 0,
+    spinAngle: 0,
+    leanAngle: 0,
+    wheelieAngle: 0,
   };
 }
