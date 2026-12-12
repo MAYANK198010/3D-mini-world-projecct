@@ -7,15 +7,15 @@ export type GameMode = 'title' | 'lobby' | 'playing' | 'map' | 'paused';
 
 export type ControlMode = 'pc' | 'mobile';
 
-export type GraphicsQuality = 'ultra_low' | 'low' | 'medium' | 'high' | 'auto';
-export type ResolvedGraphicsTier = 'ultra_low' | 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'ultra_low' | 'low' | 'medium' | 'high' | 'ultra' | 'auto';
+export type ResolvedGraphicsTier = 'ultra_low' | 'low' | 'medium' | 'high' | 'ultra';
 export type FpsCap = 30 | 45 | 60 | 0; // 0 = uncapped
 export type BottleneckKind = 'balanced' | 'cpu' | 'gpu' | 'network';
 
 export interface GraphicsSettings {
   quality: GraphicsQuality;
   fpsCap: FpsCap;
-  resolutionScale: number; // 0.5 to 1.25 (auto overrides when quality === 'auto')
+  resolutionScale: number; // 0.5 to 1.5 (auto overrides when quality === 'auto')
   shadowsEnabled: boolean;
   viewDistance: number; // 240 to 900 meters
   showPerfOverlay: boolean;
@@ -23,10 +23,14 @@ export interface GraphicsSettings {
 
 export interface PerformanceSnapshot {
   fps: number;
+  onePercentLowFps: number;
   frameTimeMs: number;
   p95FrameTimeMs: number;
   cpuTimeMs: number;
+  simTimeMs: number;
+  remoteUpdateMs: number;
   gpuWaitMs: number;
+  longFrameCount: number;
   targetFrameMs: number;
   bottleneck: BottleneckKind;
   resolvedTier: ResolvedGraphicsTier;
@@ -38,13 +42,21 @@ export interface PerformanceSnapshot {
   heapUsedMB: number | null;
   activeChunks: number;
   downloadedMB: number;
-  // Network telemetry (0 / null in single-player)
+  // Network telemetry (0 / offline in single-player)
   pingMs: number;
   jitterMs: number;
   serverTickHz: number;
+  serverPatchHz: number;
+  snapshotAgeMs: number;
+  interpDelayMs: number;
+  ackDelayMs: number;
+  correctionCount: number;
+  reconnectCount: number;
+  wsBufferedBytes: number;
   rxKbps: number;
   txKbps: number;
   remotePlayers: number;
+  connectionStatus: ConnectionStatus;
 }
 
 export type SessionMode = 'singleplayer' | 'multiplayer';

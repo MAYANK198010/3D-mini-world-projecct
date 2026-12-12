@@ -70,6 +70,44 @@ export function setActiveRoomServerConfig(config: ServerConfig): void {
   activeRoomServerConfig = config;
 }
 
+// Lightweight live room registry for /health diagnostics (zero per-tick overhead)
+const activeRoomsRegistry = new Set<OpenWorldRoom>();
+
+export interface AggregatedRoomsDiagnostics {
+  activeRooms: number;
+  tickP50Ms: number;
+  tickP95Ms: number;
+  missedTicks: number;
+  messagesPerSec: number;
+  suppressedSchemaWrites: number;
+}
+
+export function getActiveRoomsDiagnostics(): AggregatedRoomsDiagnostics {
+  let maxP50 = 0;
+  let maxP95 = 0;
+  let missedTicks = 0;
+  let messagesPerSec = 0;
+  let suppressedSchemaWrites = 0;
+
+  for (const room of activeRoomsRegistry) {
+    const d = room.getDiagnostics();
+    if (d.tickP50Ms > maxP50) maxP50 = d.tickP50Ms;
+    if (d.tickP95Ms > maxP95) maxP95 = d.tickP95Ms;
+    missedTicks += d.missedTicks;
+    messagesPerSec += d.messagesPerSec;
+    suppressedSchemaWrites += d.suppressedSchemaWrites;
+  }
+
+  return {
+    activeRooms: activeRoomsRegistry.size,
+    tickP50Ms: +maxP50.toFixed(2),
+    tickP95Ms: +maxP95.toFixed(2),
+    missedTicks,
+    messagesPerSec: Math.round(messagesPerSec),
+    suppressedSchemaWrites,
+  };
+}
+
 interface JoinOptions {
   name?: string;
   skin?: string;
@@ -170,8 +208,15 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
   private simTimeSec = 0;
   private spawnCounter = 0;
   private emptyDisposeTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastTickStartMs = 0;
+  private missedTickDeadlines = 0;
+  private inboundMsgWindowCount = 0;
+  private inboundMsgWindowStartMs = performance.now();
+  private measuredMessagesPerSec = 0;
+  private suppressedSchemaWrites = 0;
 
   public onCreate(options: JoinOptions): void {
+    activeRoomsRegistry.add(this);
     this.serverConfig = activeRoomServerConfig ?? loadServerConfig();
     const cfg = this.serverConfig;
 
@@ -476,6 +521,7 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
   }
 
   public onDispose(): void {
+    activeRoomsRegistry.delete(this);
     if (this.emptyDisposeTimer) {
       clearTimeout(this.emptyDisposeTimer);
       this.emptyDisposeTimer = null;
@@ -487,22 +533,55 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     logJson('info', 'room_disposed', { roomId: this.roomId });
   }
 
-  public getDiagnostics(): { tickP95Ms: number; players: number; vehicles: number } {
+  public getDiagnostics(): {
+    tickP50Ms: number;
+    tickP95Ms: number;
+    missedTicks: number;
+    messagesPerSec: number;
+    suppressedSchemaWrites: number;
+    players: number;
+    vehicles: number;
+  } {
     const count = this.tickSampleCount;
     if (count === 0) {
-      return { tickP95Ms: 0, players: this.playerRecords.size, vehicles: this.vehicleRecords.size };
+      return {
+        tickP50Ms: 0,
+        tickP95Ms: 0,
+        missedTicks: this.missedTickDeadlines,
+        messagesPerSec: this.measuredMessagesPerSec,
+        suppressedSchemaWrites: this.suppressedSchemaWrites,
+        players: this.playerRecords.size,
+        vehicles: this.vehicleRecords.size,
+      };
     }
     const sorted = Array.from(this.tickSamples.subarray(0, count)).sort((a, b) => a - b);
+    const p50 = sorted[Math.min(count - 1, Math.floor(count * 0.5))];
     const p95 = sorted[Math.min(count - 1, Math.floor(count * 0.95))];
     return {
+      tickP50Ms: +p50.toFixed(2),
       tickP95Ms: +p95.toFixed(2),
+      missedTicks: this.missedTickDeadlines,
+      messagesPerSec: this.measuredMessagesPerSec,
+      suppressedSchemaWrites: this.suppressedSchemaWrites,
       players: this.playerRecords.size,
       vehicles: this.vehicleRecords.size,
     };
   }
 
+  private recordInboundMessage(): void {
+    this.inboundMsgWindowCount++;
+    const now = performance.now();
+    const elapsedSec = (now - this.inboundMsgWindowStartMs) / 1000;
+    if (elapsedSec >= 1.0) {
+      this.measuredMessagesPerSec = +(this.inboundMsgWindowCount / elapsedSec).toFixed(1);
+      this.inboundMsgWindowCount = 0;
+      this.inboundMsgWindowStartMs = now;
+    }
+  }
+
   private registerMessageHandlers(): void {
     this.onMessage(MSG.INPUT_BATCH, (client, raw) => {
+      this.recordInboundMessage();
       const rec = this.playerRecords.get(client.sessionId);
       if (!rec || !this.consumeRateLimit(rec, 1)) return;
 
@@ -525,6 +604,7 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     });
 
     this.onMessage(MSG.PING, (client, payload: PingMessage) => {
+      this.recordInboundMessage();
       const rec = this.playerRecords.get(client.sessionId);
       if (!rec || !this.consumeRateLimit(rec, 0.5)) return;
       const clientTime = Number(payload?.clientTime);
@@ -533,6 +613,8 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
         clientTime,
         serverTime: Date.now(),
         serverTick: this.state.serverTick,
+        patchHz: this.serverConfig.serverPatchHz,
+        simHz: SIM_TICK_HZ,
       });
     });
 
@@ -688,10 +770,17 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
   private runSimulationTick(): void {
     // Skip all simulation & schema work on empty rooms to save 0.1 vCPU
     if (this.playerRecords.size === 0) {
+      this.lastTickStartMs = 0;
       return;
     }
 
     const t0 = performance.now();
+    const budgetMs = 1000 / SIM_TICK_HZ;
+    if (this.lastTickStartMs > 0 && t0 - this.lastTickStartMs > budgetMs * 1.85) {
+      this.missedTickDeadlines++;
+    }
+    this.lastTickStartMs = t0;
+
     this.state.serverTick++;
     this.simTimeSec += SIM_FIXED_DT;
     this.state.timeCycle = (this.state.timeCycle + SIM_FIXED_DT * 0.0028) % 1.0;
@@ -762,7 +851,11 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
         INTEREST_NEAR_RADIUS_M,
         rec.sessionId
       );
-      const stride = hasNearbyPeer || rec.pendingInputs.length > 0 ? nearStrideTicks : farStrideTicks;
+      const hasUnbroadcastedAck = rec.lastProcessedSeq !== rec.schema.lastProcessedSeq;
+      const stride =
+        hasNearbyPeer || rec.pendingInputs.length > 0 || hasUnbroadcastedAck
+          ? nearStrideTicks
+          : farStrideTicks;
       if (this.state.serverTick - rec.lastSchemaWriteTick >= stride) {
         rec.lastSchemaWriteTick = this.state.serverTick;
         this.writePlayerSchema(rec);
@@ -788,6 +881,9 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     }
 
     const dur = performance.now() - t0;
+    if (dur > budgetMs) {
+      this.missedTickDeadlines++;
+    }
     this.tickSamples[this.tickSampleCursor] = dur;
     this.tickSampleCursor = (this.tickSampleCursor + 1) % TICK_SAMPLE_RING_SIZE;
     if (this.tickSampleCount < TICK_SAMPLE_RING_SIZE) {
@@ -806,19 +902,33 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     return false;
   }
 
+  /**
+   * Idle-entity delta suppression: only assigns schema properties when quantized values change,
+   * eliminating redundant Colyseus binary patches & serialization CPU for stationary players.
+   */
   private writePlayerSchema(rec: InternalPlayerRecord): void {
     const s = rec.schema;
-    s.x = quantizePos(rec.sim.x);
-    s.y = quantizePos(rec.sim.y);
-    s.z = quantizePos(rec.sim.z);
-    s.vx = quantizeVel(rec.sim.vx);
-    s.vy = quantizeVel(rec.sim.vy);
-    s.vz = quantizeVel(rec.sim.vz);
-    s.yaw = quantizeYaw(rec.sim.yaw);
-    s.speed = quantizeVel(rec.sim.speed);
-    s.poseMode = rec.sim.poseMode;
-    s.swimState = rec.sim.swimState;
-    s.lastProcessedSeq = rec.lastProcessedSeq;
+    const qx = quantizePos(rec.sim.x);
+    const qy = quantizePos(rec.sim.y);
+    const qz = quantizePos(rec.sim.z);
+    const qvx = quantizeVel(rec.sim.vx);
+    const qvy = quantizeVel(rec.sim.vy);
+    const qvz = quantizeVel(rec.sim.vz);
+    const qyaw = quantizeYaw(rec.sim.yaw);
+    const qspeed = quantizeVel(rec.sim.speed);
+
+    let changed = false;
+    if (s.x !== qx) { s.x = qx; changed = true; }
+    if (s.y !== qy) { s.y = qy; changed = true; }
+    if (s.z !== qz) { s.z = qz; changed = true; }
+    if (s.vx !== qvx) { s.vx = qvx; changed = true; }
+    if (s.vy !== qvy) { s.vy = qvy; changed = true; }
+    if (s.vz !== qvz) { s.vz = qvz; changed = true; }
+    if (s.yaw !== qyaw) { s.yaw = qyaw; changed = true; }
+    if (s.speed !== qspeed) { s.speed = qspeed; changed = true; }
+    if (s.poseMode !== rec.sim.poseMode) { s.poseMode = rec.sim.poseMode; changed = true; }
+    if (s.swimState !== rec.sim.swimState) { s.swimState = rec.sim.swimState; changed = true; }
+    if (s.lastProcessedSeq !== rec.lastProcessedSeq) { s.lastProcessedSeq = rec.lastProcessedSeq; changed = true; }
 
     const cx = Math.floor(rec.sim.x / STREAM_CHUNK_SIZE);
     const cz = Math.floor(rec.sim.z / STREAM_CHUNK_SIZE);
@@ -826,20 +936,36 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       rec.lastChunkX = cx;
       rec.lastChunkZ = cz;
       s.chunkKey = `${cx},${cz}`;
+      changed = true;
+    }
+
+    if (!changed) {
+      this.suppressedSchemaWrites++;
     }
   }
 
   private writeVehicleSchema(veh: InternalVehicleRecord): void {
     const s = veh.schema;
-    s.x = quantizePos(veh.sim.x);
-    s.y = quantizePos(veh.sim.y);
-    s.z = quantizePos(veh.sim.z);
-    s.vx = quantizeVel(veh.sim.vx);
-    s.vz = quantizeVel(veh.sim.vz);
-    s.yaw = quantizeYaw(veh.sim.yaw);
-    s.speed = quantizeVel(veh.sim.speed);
-    s.steer = quantizeYaw(veh.sim.steerAngle);
-    s.rotorRpm = Math.round(veh.sim.rotorRpm);
+    const qx = quantizePos(veh.sim.x);
+    const qy = quantizePos(veh.sim.y);
+    const qz = quantizePos(veh.sim.z);
+    const qvx = quantizeVel(veh.sim.vx);
+    const qvz = quantizeVel(veh.sim.vz);
+    const qyaw = quantizeYaw(veh.sim.yaw);
+    const qspeed = quantizeVel(veh.sim.speed);
+    const qsteer = quantizeYaw(veh.sim.steerAngle);
+    const qrpm = Math.round(veh.sim.rotorRpm);
+
+    let changed = false;
+    if (s.x !== qx) { s.x = qx; changed = true; }
+    if (s.y !== qy) { s.y = qy; changed = true; }
+    if (s.z !== qz) { s.z = qz; changed = true; }
+    if (s.vx !== qvx) { s.vx = qvx; changed = true; }
+    if (s.vz !== qvz) { s.vz = qvz; changed = true; }
+    if (s.yaw !== qyaw) { s.yaw = qyaw; changed = true; }
+    if (s.speed !== qspeed) { s.speed = qspeed; changed = true; }
+    if (s.steer !== qsteer) { s.steer = qsteer; changed = true; }
+    if (s.rotorRpm !== qrpm) { s.rotorRpm = qrpm; changed = true; }
 
     const cx = Math.floor(veh.sim.x / STREAM_CHUNK_SIZE);
     const cz = Math.floor(veh.sim.z / STREAM_CHUNK_SIZE);
@@ -847,6 +973,11 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       veh.lastChunkX = cx;
       veh.lastChunkZ = cz;
       s.chunkKey = `${cx},${cz}`;
+      changed = true;
+    }
+
+    if (!changed) {
+      this.suppressedSchemaWrites++;
     }
   }
 

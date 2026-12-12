@@ -8,6 +8,9 @@ import { CharacterSkinId } from '../types';
 import {
   INTERPOLATION_DELAY_MS,
   MAX_EXTRAPOLATION_MS,
+  MAX_INTERPOLATION_DELAY_MS,
+  MIN_INTERPOLATION_DELAY_MS,
+  STALE_EXTRAPOLATION_CUTOFF_MS,
 } from '../shared/protocol';
 import { getTerrainElevation } from '../shared/terrainMath';
 import {
@@ -81,6 +84,7 @@ interface RemoteAvatarEntity {
   renderYaw: number;
   walkCycle: number;
   swimPhase: number;
+  animAccum: number;
   blocked: boolean;
   hasInitializedPos: boolean;
 }
@@ -148,7 +152,7 @@ export class RemotePlayerManager {
   private readonly scene: THREE.Scene;
   private readonly peers = new Map<string, RemoteAvatarEntity>();
   private readonly blockedIds = new Set<string>();
-  private interpolationDelayMs = Math.max(INTERPOLATION_DELAY_MS, 110);
+  private interpolationDelayMs = INTERPOLATION_DELAY_MS;
   private vehicleLookup: ((vehicleId: string) => VehicleTransformLookup | null) | null = null;
 
   // Shared fallback humanoid geometries & materials (used while GLB loads or for 'classic' skin)
@@ -168,7 +172,21 @@ export class RemotePlayerManager {
   }
 
   public setInterpolationDelayMs(delayMs: number): void {
-    this.interpolationDelayMs = Math.max(85, Math.min(200, delayMs));
+    this.interpolationDelayMs = Math.max(
+      MIN_INTERPOLATION_DELAY_MS,
+      Math.min(MAX_INTERPOLATION_DELAY_MS, delayMs)
+    );
+  }
+
+  /**
+   * Clears snapshot history for all peers on reconnect/room change so avatars snap
+   * cleanly to fresh authoritative positions instead of gliding across stale gaps.
+   */
+  public resetBuffers(): void {
+    for (const peer of this.peers.values()) {
+      peer.samples.length = 0;
+      peer.hasInitializedPos = false;
+    }
   }
 
   public setBlockedPlayers(ids: Iterable<string>): void {
@@ -281,13 +299,16 @@ export class RemotePlayerManager {
         vehicleType = s.vehicleType;
       } else if (renderTime >= samples[samples.length - 1].t) {
         const last = samples[samples.length - 1];
-        const extrapSec = Math.min(MAX_EXTRAPOLATION_MS, Math.max(0, renderTime - last.t)) / 1000;
+        const ageSinceLastMs = Math.max(0, renderTime - last.t);
+        // Bounded extrapolation that cleanly stops when a peer's stream goes stale
+        const isStale = ageSinceLastMs > STALE_EXTRAPOLATION_CUTOFF_MS;
+        const extrapSec = isStale ? 0 : Math.min(MAX_EXTRAPOLATION_MS, ageSinceLastMs) / 1000;
         targetX = last.x + last.vx * extrapSec;
         targetY = last.y;
         targetZ = last.z + last.vz * extrapSec;
         targetYaw = last.yaw;
-        speed = last.speed;
-        poseMode = last.poseMode;
+        speed = isStale ? 0 : last.speed;
+        poseMode = isStale && last.poseMode !== 'drive' ? 'idle' : last.poseMode;
         inVehicleId = last.inVehicleId;
         vehicleType = last.vehicleType;
       } else {
@@ -382,12 +403,20 @@ export class RemotePlayerManager {
         peer.nametag.position.set(0, 2.28, 0);
       }
 
-      // Distance-responsive nametag visibility & subtle scaling
+      // Distance-responsive nametag scaling + remote animation LOD budget (Phase 9)
+      let camDist = 0;
       if (cameraPos) {
-        const dist = cameraPos.distanceTo(peer.root.position);
-        peer.nametag.visible = dist < 210;
-        const scaleBoost = THREE.MathUtils.clamp(0.85 + dist * 0.015, 0.9, 2.4);
-        peer.nametag.scale.set(2.2 * scaleBoost, 0.5 * scaleBoost, 1);
+        camDist = cameraPos.distanceTo(peer.root.position);
+        peer.nametag.visible = camDist < 210;
+        if (peer.nametag.visible) {
+          const scaleBoost = THREE.MathUtils.clamp(0.85 + camDist * 0.015, 0.9, 2.4);
+          peer.nametag.scale.set(2.2 * scaleBoost, 0.5 * scaleBoost, 1);
+        }
+        if (camDist > 200) {
+          peer.avatarSlot.visible = false;
+          peer.shadowDisc.visible = false;
+          continue;
+        }
       }
 
       // Continuous phase accumulation (prevents limb-snapping on walk <-> run speed transitions)
@@ -396,6 +425,15 @@ export class RemotePlayerManager {
         peer.walkCycle += dt * Math.min(16, speed) * strideFactor;
       }
       peer.swimPhase += dt * 3.8;
+
+      // Throttle skeletal CMS & mixer work for distant peers to save CPU on low-end GPUs/phones
+      const animBudgetSec = camDist > 130 ? 0.166 : camDist > 65 ? 0.066 : 0;
+      peer.animAccum += dt;
+      if (animBudgetSec > 0 && peer.animAccum < animBudgetSec) {
+        continue;
+      }
+      const animDt = peer.animAccum;
+      peer.animAccum = 0;
 
       const cmsMode: CMSPoseMode =
         isDriving
@@ -429,12 +467,12 @@ export class RemotePlayerManager {
           swimPhase: peer.swimPhase,
           swimPitch: cmsMode === 'dive' ? 0.55 : cmsMode === 'swim' ? 0.25 : 0,
         },
-        dt
+        animDt
       );
 
       if (peer.characterInstance && peer.avatarSlot.visible) {
         if (peer.characterInstance.mixer) {
-          peer.characterInstance.mixer.update(dt);
+          peer.characterInstance.mixer.update(animDt);
         }
         applyPoseDirectToCharacter(peer.characterInstance, pose);
       }
@@ -512,6 +550,7 @@ export class RemotePlayerManager {
       renderYaw: snap.yaw,
       walkCycle: 0,
       swimPhase: 0,
+      animAccum: 0,
       blocked,
       hasInitializedPos: false,
     };

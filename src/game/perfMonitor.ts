@@ -100,9 +100,23 @@ export const TIER_CONFIGS: Record<ResolvedGraphicsTier, TierRenderConfig> = {
     particleBudgetScale: 1.0,
     npcUpdateInterval: 1,
   },
+  ultra: {
+    tier: 'ultra',
+    maxDpr: 1.5,
+    minDpr: 1.0,
+    shadowsEnabled: true,
+    shadowMapSize: 2048,
+    shadowUpdateIntervalFrames: 1,
+    viewDistance: 900,
+    chunkRadius: 680,
+    lod0Distance: 260,
+    lod1Distance: 600,
+    particleBudgetScale: 1.25,
+    npcUpdateInterval: 1,
+  },
 };
 
-const TIER_ORDER: readonly ResolvedGraphicsTier[] = ['ultra_low', 'low', 'medium', 'high'];
+const TIER_ORDER: readonly ResolvedGraphicsTier[] = ['ultra_low', 'low', 'medium', 'high', 'ultra'];
 
 const SETTINGS_STORAGE_KEY = 'vgrand_graphics_settings_v2';
 
@@ -130,7 +144,7 @@ export function loadSavedGraphicsSettings(isLowPowerMobile: boolean): GraphicsSe
     const raw = window.localStorage.getItem(SETTINGS_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<GraphicsSettings>;
-    const validQuality: GraphicsQuality[] = ['ultra_low', 'low', 'medium', 'high', 'auto'];
+    const validQuality: GraphicsQuality[] = ['ultra_low', 'low', 'medium', 'high', 'ultra', 'auto'];
     const validCaps: FpsCap[] = [30, 45, 60, 0];
     return {
       quality: validQuality.includes(parsed.quality as GraphicsQuality)
@@ -139,7 +153,7 @@ export function loadSavedGraphicsSettings(isLowPowerMobile: boolean): GraphicsSe
       fpsCap: validCaps.includes(parsed.fpsCap as FpsCap) ? (parsed.fpsCap as FpsCap) : fallback.fpsCap,
       resolutionScale:
         typeof parsed.resolutionScale === 'number' && Number.isFinite(parsed.resolutionScale)
-          ? Math.max(0.5, Math.min(1.4, parsed.resolutionScale))
+          ? Math.max(0.5, Math.min(1.5, parsed.resolutionScale))
           : fallback.resolutionScale,
       shadowsEnabled:
         typeof parsed.shadowsEnabled === 'boolean' ? parsed.shadowsEnabled : fallback.shadowsEnabled,
@@ -167,9 +181,17 @@ export interface NetworkMetricsInput {
   pingMs: number;
   jitterMs: number;
   serverTickHz: number;
+  serverPatchHz: number;
+  snapshotAgeMs: number;
+  interpDelayMs: number;
+  ackDelayMs: number;
+  correctionCount: number;
+  reconnectCount: number;
+  wsBufferedBytes: number;
   rxKbps: number;
   txKbps: number;
   remotePlayers: number;
+  connectionStatus: import('../types').ConnectionStatus;
 }
 
 /**
@@ -178,12 +200,15 @@ export interface NetworkMetricsInput {
  * devices (e.g. 30 FPS cap) can still upgrade cleanly when frame times stay comfortably below budget.
  */
 export class PerformanceMonitor {
-  private readonly sampleSize = 60;
-  private readonly frameTimes = new Float32Array(60);
-  private readonly cpuTimes = new Float32Array(60);
-  private readonly sortedScratch = new Float32Array(60);
+  private readonly sampleSize = 120;
+  private readonly frameTimes = new Float32Array(120);
+  private readonly cpuTimes = new Float32Array(120);
+  private readonly simTimes = new Float32Array(120);
+  private readonly remoteUpdateTimes = new Float32Array(120);
+  private readonly sortedScratch = new Float32Array(120);
   private sampleIndex = 0;
   private sampleCount = 0;
+  private longFrameCount = 0;
 
   private resolvedTier: ResolvedGraphicsTier;
   private currentDpr: number;
@@ -195,9 +220,17 @@ export class PerformanceMonitor {
     pingMs: 0,
     jitterMs: 0,
     serverTickHz: 0,
+    serverPatchHz: 0,
+    snapshotAgeMs: 0,
+    interpDelayMs: 0,
+    ackDelayMs: 0,
+    correctionCount: 0,
+    reconnectCount: 0,
+    wsBufferedBytes: 0,
     rxKbps: 0,
     txKbps: 0,
     remotePlayers: 0,
+    connectionStatus: 'offline',
   };
 
   private activeChunks = 0;
@@ -231,19 +264,27 @@ export class PerformanceMonitor {
   }
 
   /**
-   * Records one rendered frame's wall delta and JS CPU work duration, and returns
-   * an adaptive adjustment if auto-mode hysteresis triggers.
+   * Records one rendered frame's wall delta, JS CPU work, simulation cost, and remote update cost,
+   * and returns an adaptive adjustment if auto-mode hysteresis triggers.
    */
   public recordFrame(
     frameDeltaMs: number,
     cpuWorkMs: number,
-    settings: GraphicsSettings
+    settings: GraphicsSettings,
+    simWorkMs = 0,
+    remoteUpdateMs = 0
   ): { changed: boolean; nextTier: ResolvedGraphicsTier; nextDpr: number } {
     const clampedFrame = Math.max(1, Math.min(250, frameDeltaMs));
     const clampedCpu = Math.max(0, Math.min(clampedFrame, cpuWorkMs));
 
+    if (clampedFrame > 50) {
+      this.longFrameCount++;
+    }
+
     this.frameTimes[this.sampleIndex] = clampedFrame;
     this.cpuTimes[this.sampleIndex] = clampedCpu;
+    this.simTimes[this.sampleIndex] = Math.max(0, simWorkMs);
+    this.remoteUpdateTimes[this.sampleIndex] = Math.max(0, remoteUpdateMs);
     this.sampleIndex = (this.sampleIndex + 1) % this.sampleSize;
     if (this.sampleCount < this.sampleSize) this.sampleCount++;
 
@@ -299,6 +340,8 @@ export class PerformanceMonitor {
     }
 
     // Upgrade only after 10.0s sustained comfortable headroom (prevents oscillation)
+    // Auto mode caps automatic promotion at 'high' so 'ultra' stays intentional for high-end GPUs
+    const maxAutoTierIdx = TIER_ORDER.indexOf('high');
     if (this.underBudgetSeconds >= 10.0) {
       this.underBudgetSeconds = 0;
       this.adjustCooldownSeconds = 8.0;
@@ -306,7 +349,7 @@ export class PerformanceMonitor {
         this.currentDpr = Math.min(cfg.maxDpr, +(this.currentDpr + 0.1).toFixed(2));
         return { changed: true, nextTier: this.resolvedTier, nextDpr: this.currentDpr };
       }
-      if (tierIdx < TIER_ORDER.length - 1) {
+      if (tierIdx < maxAutoTierIdx) {
         this.resolvedTier = TIER_ORDER[tierIdx + 1];
         this.currentDpr = TIER_CONFIGS[this.resolvedTier].minDpr + 0.1;
         return { changed: true, nextTier: this.resolvedTier, nextDpr: this.currentDpr };
@@ -319,7 +362,10 @@ export class PerformanceMonitor {
   public getSnapshot(renderer: THREE.WebGLRenderer | null, fpsCap: FpsCap): PerformanceSnapshot {
     const avgFrame = this.sampleCount > 0 ? this.getAverage(this.frameTimes) : 16.67;
     const avgCpu = this.sampleCount > 0 ? this.getAverage(this.cpuTimes) : 0;
+    const avgSim = this.sampleCount > 0 ? this.getAverage(this.simTimes) : 0;
+    const avgRemote = this.sampleCount > 0 ? this.getAverage(this.remoteUpdateTimes) : 0;
     const p95Frame = this.sampleCount > 0 ? this.getPercentile(this.frameTimes, 0.95) : avgFrame;
+    const p99Frame = this.sampleCount > 0 ? this.getPercentile(this.frameTimes, 0.99) : p95Frame;
     const targetFps = fpsCap > 0 ? fpsCap : 60;
     const targetFrameMs = 1000 / targetFps;
 
@@ -340,10 +386,14 @@ export class PerformanceMonitor {
 
     return {
       fps: Math.round(1000 / Math.max(1, avgFrame)),
+      onePercentLowFps: Math.round(1000 / Math.max(1, p99Frame)),
       frameTimeMs: +avgFrame.toFixed(1),
       p95FrameTimeMs: +p95Frame.toFixed(1),
       cpuTimeMs: +avgCpu.toFixed(1),
+      simTimeMs: +avgSim.toFixed(2),
+      remoteUpdateMs: +avgRemote.toFixed(2),
       gpuWaitMs: +Math.max(0, avgFrame - avgCpu).toFixed(1),
+      longFrameCount: this.longFrameCount,
       targetFrameMs: +targetFrameMs.toFixed(1),
       bottleneck,
       resolvedTier: this.resolvedTier,
@@ -358,9 +408,17 @@ export class PerformanceMonitor {
       pingMs: Math.round(this.networkMetrics.pingMs),
       jitterMs: Math.round(this.networkMetrics.jitterMs),
       serverTickHz: this.networkMetrics.serverTickHz,
+      serverPatchHz: this.networkMetrics.serverPatchHz,
+      snapshotAgeMs: Math.round(this.networkMetrics.snapshotAgeMs),
+      interpDelayMs: Math.round(this.networkMetrics.interpDelayMs),
+      ackDelayMs: Math.round(this.networkMetrics.ackDelayMs),
+      correctionCount: this.networkMetrics.correctionCount,
+      reconnectCount: this.networkMetrics.reconnectCount,
+      wsBufferedBytes: this.networkMetrics.wsBufferedBytes,
       rxKbps: +this.networkMetrics.rxKbps.toFixed(1),
       txKbps: +this.networkMetrics.txKbps.toFixed(1),
       remotePlayers: this.networkMetrics.remotePlayers,
+      connectionStatus: this.networkMetrics.connectionStatus,
     };
   }
 

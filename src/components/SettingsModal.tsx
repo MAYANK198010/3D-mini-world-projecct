@@ -24,6 +24,7 @@ const QUALITY_OPTIONS: Array<{ id: GraphicsQuality; label: string; desc: string 
   { id: 'low', label: 'Low', desc: 'Smooth integrated graphics' },
   { id: 'medium', label: 'Medium', desc: 'Balanced visuals & shadows' },
   { id: 'high', label: 'High', desc: 'Full detail & draw distance' },
+  { id: 'ultra', label: 'Ultra', desc: 'Max view distance & shadows' },
 ];
 
 const FPS_CAP_OPTIONS: Array<{ value: FpsCap; label: string }> = [
@@ -81,13 +82,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {QUALITY_OPTIONS.find((o) => o.id === settings.quality)?.desc}
               </span>
             </div>
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
               {QUALITY_OPTIONS.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => update({ quality: opt.id })}
-                  className={`py-2 px-2 rounded-lg font-bold transition-colors cursor-pointer border ${
+                  className={`py-2 px-1.5 rounded-lg font-bold transition-colors cursor-pointer border ${
                     settings.quality === opt.id
                       ? 'bg-sky-500 text-slate-950 border-sky-400'
                       : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-600'
@@ -132,7 +133,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <input
               type="range"
               min={0.5}
-              max={1.4}
+              max={1.5}
               step={0.05}
               value={settings.resolutionScale}
               onChange={(e) => update({ resolutionScale: Number(e.target.value) })}

@@ -1053,8 +1053,35 @@ export class PlayerController {
 
   private activeDoors: InteractiveDoor[] = [];
   private nearestDoor: InteractiveDoor | null = null;
+  private reconcilePendingOffset = new THREE.Vector3();
 
   public update(delta: number, vehicles: DriveableVehicle[], doors: InteractiveDoor[] = []) {
+    // Smoothly bleed any pending minor server reconciliation offset across frames (zero single-frame pops)
+    if (this.reconcilePendingOffset.lengthSq() > 0.0001) {
+      const factor = 1 - Math.exp(-12 * Math.min(0.1, delta));
+      const stepX = this.reconcilePendingOffset.x * factor;
+      const stepY = this.reconcilePendingOffset.y * factor;
+      const stepZ = this.reconcilePendingOffset.z * factor;
+      this.reconcilePendingOffset.x -= stepX;
+      this.reconcilePendingOffset.y -= stepY;
+      this.reconcilePendingOffset.z -= stepZ;
+      if (this.inVehicle && this.activeVehicle) {
+        this.activeVehicle.position.x += stepX;
+        this.activeVehicle.position.z += stepZ;
+        if (this.activeVehicle.type === 'helicopter') {
+          this.activeVehicle.position.y += stepY;
+        }
+        this.activeVehicle.group.position.copy(this.activeVehicle.position);
+        this.playerPosition.copy(this.activeVehicle.position);
+      } else {
+        this.playerPosition.x += stepX;
+        this.playerPosition.z += stepZ;
+      }
+      if (this.reconcilePendingOffset.lengthSq() < 0.0004) {
+        this.reconcilePendingOffset.set(0, 0, 0);
+      }
+    }
+
     const joyMag = Math.hypot(this.virtualJoyX, this.virtualJoyY);
     this.isSprinting = !!(
       this.keys['ShiftLeft'] ||
@@ -3035,6 +3062,7 @@ export class PlayerController {
     if (this.inVehicle) {
       this.toggleVehicleEnterExit();
     }
+    this.reconcilePendingOffset.set(0, 0, 0);
     const groundY = this.sampleGroundHeight(x, z);
     const safeY = Math.max(groundY, y);
     this.playerPosition.set(x, safeY, z);
@@ -3047,8 +3075,8 @@ export class PlayerController {
   }
 
   /**
-   * Smoothly blends or snaps local position using delta-offset server reconciliation
-   * so RTT latency never pulls the moving player backwards into past coordinates.
+   * Smoothly blends minor corrections via exponential error-offset decay across frames
+   * (zero single-frame pops) while snapping cleanly on large authoritative discrepancies.
    */
   public applyServerReconciliation(
     x: number,
@@ -3062,32 +3090,33 @@ export class PlayerController {
   ) {
     if (this.inVehicle && this.activeVehicle) {
       if (snap) {
+        this.reconcilePendingOffset.set(0, 0, 0);
         this.activeVehicle.position.set(x, y, z);
         this.activeVehicle.heading = yaw;
+        this.activeVehicle.group.position.copy(this.activeVehicle.position);
+        this.playerPosition.copy(this.activeVehicle.position);
       } else {
-        this.activeVehicle.position.x += dx * 0.18;
-        this.activeVehicle.position.z += dz * 0.18;
-        if (this.activeVehicle.type === 'helicopter') {
-          this.activeVehicle.position.y += dy * 0.18;
-        }
+        this.reconcilePendingOffset.set(
+          THREE.MathUtils.clamp(dx * 0.45, -4, 4),
+          this.activeVehicle.type === 'helicopter' ? THREE.MathUtils.clamp(dy * 0.45, -4, 4) : 0,
+          THREE.MathUtils.clamp(dz * 0.45, -4, 4)
+        );
       }
-      this.activeVehicle.group.position.copy(this.activeVehicle.position);
-      this.playerPosition.copy(this.activeVehicle.position);
       return;
     }
 
     if (snap) {
+      this.reconcilePendingOffset.set(0, 0, 0);
       const groundY = this.sampleGroundHeight(x, z);
       this.playerPosition.set(x, Math.max(groundY, y), z);
       this.playerHeading = yaw;
+      this.characterGroup.position.copy(this.playerPosition);
     } else {
-      this.playerPosition.x += dx * 0.22;
-      this.playerPosition.z += dz * 0.22;
-      if (!this.isJumping && !this.isCurrentlySwimming) {
-        const groundY = this.sampleGroundHeight(this.playerPosition.x, this.playerPosition.z);
-        this.playerPosition.y = THREE.MathUtils.lerp(this.playerPosition.y, groundY, 0.35);
-      }
+      this.reconcilePendingOffset.set(
+        THREE.MathUtils.clamp(dx * 0.5, -3.5, 3.5),
+        0,
+        THREE.MathUtils.clamp(dz * 0.5, -3.5, 3.5)
+      );
     }
-    this.characterGroup.position.copy(this.playerPosition);
   }
 }

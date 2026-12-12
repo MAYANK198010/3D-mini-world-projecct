@@ -110,6 +110,7 @@ export default function App() {
       onStatusChange: (status, errMsg) => {
         setConnectionStatus(status);
         setMpError(errMsg ?? null);
+        gta.updateNetworkTelemetry({ connectionStatus: status });
       },
       onLobbyChange: (lobby) => {
         setActiveLobby(lobby);
@@ -153,6 +154,12 @@ export default function App() {
           door.isOpen = isOpen;
           door.targetProgress = isOpen ? 1.0 : 0.0;
         }
+      },
+      onInterpolationDelayChange: (delayMs) => {
+        gta.setRemoteInterpolationDelayMs(delayMs);
+      },
+      onResetInterpolationBuffers: () => {
+        gta.resetRemoteInterpolationBuffers();
       },
       onNetworkMetrics: (metrics) => {
         gta.updateNetworkTelemetry(metrics);
@@ -323,9 +330,17 @@ export default function App() {
       pingMs: 0,
       jitterMs: 0,
       serverTickHz: 0,
+      serverPatchHz: 0,
+      snapshotAgeMs: 0,
+      interpDelayMs: 0,
+      ackDelayMs: 0,
+      correctionCount: 0,
+      reconnectCount: 0,
+      wsBufferedBytes: 0,
       rxKbps: 0,
       txKbps: 0,
       remotePlayers: 0,
+      connectionStatus: 'offline',
     });
     sessionModeRef.current = 'singleplayer';
     setSessionMode('singleplayer');

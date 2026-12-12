@@ -12,9 +12,11 @@ import {
 } from '../types';
 import { PROTOCOL_VERSION, WORLD_VERSION } from '../shared/grid';
 import {
+  computeAdaptiveInterpolationDelayMs,
   DEFAULT_ROOM_MAX_PLAYERS,
   INPUT_SEND_HZ,
   InputCommand,
+  INTERPOLATION_DELAY_MS,
   MAX_INPUT_BATCH_SIZE,
   MSG,
   PongMessage,
@@ -41,6 +43,24 @@ export interface RemoteVehicleSnapshot {
   speed: number;
   steer: number;
   rotorRpm: number;
+  receivedAtMs: number;
+}
+
+export interface MultiplayerNetworkMetrics {
+  pingMs: number;
+  jitterMs: number;
+  serverTickHz: number;
+  serverPatchHz: number;
+  snapshotAgeMs: number;
+  interpDelayMs: number;
+  ackDelayMs: number;
+  correctionCount: number;
+  reconnectCount: number;
+  wsBufferedBytes: number;
+  rxKbps: number;
+  txKbps: number;
+  remotePlayers: number;
+  connectionStatus: ConnectionStatus;
 }
 
 export interface MultiplayerCallbacks {
@@ -73,19 +93,15 @@ export interface MultiplayerCallbacks {
     snap: boolean;
   }) => void;
   onDoorSync?: (doorId: string, isOpen: boolean) => void;
-  onNetworkMetrics?: (metrics: {
-    pingMs: number;
-    jitterMs: number;
-    serverTickHz: number;
-    rxKbps: number;
-    txKbps: number;
-    remotePlayers: number;
-  }) => void;
+  onInterpolationDelayChange?: (delayMs: number) => void;
+  onResetInterpolationBuffers?: () => void;
+  onNetworkMetrics?: (metrics: MultiplayerNetworkMetrics) => void;
 }
 
 const CLIENT_TOKEN_KEY = 'vgrand_mp_client_token';
 const USERNAME_KEY = 'vgrand_mp_username';
 const BLOCKLIST_KEY = 'vgrand_mp_blocklist';
+const CLIENT_WS_BACKPRESSURE_LIMIT_BYTES = 32768;
 
 function getOrCreateClientToken(): string {
   if (typeof window === 'undefined') return `tok_${Math.random().toString(36).slice(2, 12)}`;
@@ -176,9 +192,13 @@ export function resolveMultiplayerEndpoints(override?: {
 
 /**
  * Authoritative Colyseus 0.18 Multiplayer Client Engine.
- * Handles room discovery, Quick Join, Public/Private rooms, 20 Hz batched inputs,
- * sequence-tracked prediction reconciliation, RTT/jitter measurement, reconnect recovery,
- * block/report moderation, and graceful offline fallback.
+ * Features:
+ *  - 20 Hz batched inputs with client WS backpressure guard (zero JSON.stringify in hot path)
+ *  - Sequence-tracked prediction & delta-offset server reconciliation with ack-delay tracking
+ *  - NTP-gated smoothed server clock offset + RFC-3550 jitter estimator
+ *  - Automatic jitter-adaptive interpolation delay tuned to server patch rate (12 Hz on Render Free)
+ *  - Exponential backoff + randomized jitter reconnection with online/visibility recovery
+ *  - Clean Single-Player offline isolation & zero background network activity when disconnected.
  */
 export class VGrandMultiplayerClient {
   private client: Client | null = null;
@@ -193,7 +213,14 @@ export class VGrandMultiplayerClient {
   private inputSeq = 0;
   private clientTick = 0;
   private readonly pendingSendQueue: InputCommand[] = [];
-  private readonly unackedHistory: Array<{ seq: number; cmd: InputCommand; px: number; py: number; pz: number }> = [];
+  private readonly unackedHistory: Array<{
+    seq: number;
+    cmd: InputCommand;
+    px: number;
+    py: number;
+    pz: number;
+    sentAtMs: number;
+  }> = [];
   private inputSendAccum = 0;
 
   private pingTimer: number | null = null;
@@ -201,12 +228,26 @@ export class VGrandMultiplayerClient {
   private pingMs = 0;
   private jitterMs = 0;
   private lastRtt = 0;
+  private minRttWindow = Infinity;
   private lastServerTick = 0;
   private lastTickTimeMs = 0;
   private measuredServerTickHz = SIM_TICK_HZ;
+  private serverPatchHz = 12;
+  private currentInterpDelayMs = INTERPOLATION_DELAY_MS;
+  private lastPatchReceivedAtMs = 0;
+  private snapshotAgeMs = 0;
+  private ackDelayMs = 0;
+  private correctionCount = 0;
+  private reconnectCount = 0;
   private rxBytesWindow = 0;
   private txBytesWindow = 0;
   private bwWindowStartMs = performance.now();
+
+  // Slew-limited server render timeline (eliminates v*Δclock stutter)
+  private serverOffsetMs = 0;
+  private hasServerOffset = false;
+  private renderOffsetMs = 0;
+  private lastRenderClockNowMs = 0;
 
   private blockedIds = new Set<string>();
   private knownPeerIds = new Set<string>();
@@ -214,6 +255,8 @@ export class VGrandMultiplayerClient {
   private healthAbortCtrl: AbortController | null = null;
   private roomsAbortCtrl: AbortController | null = null;
   private connectGen = 0;
+  private isRecovering = false;
+  private lifecycleListenersAttached = false;
 
   constructor(callbacks: MultiplayerCallbacks = {}) {
     this.callbacks = callbacks;
@@ -232,6 +275,10 @@ export class VGrandMultiplayerClient {
     return this.room?.sessionId ?? null;
   }
 
+  public getInterpolationDelayMs(): number {
+    return this.currentInterpDelayMs;
+  }
+
   public getBlockedPlayers(): string[] {
     return Array.from(this.blockedIds);
   }
@@ -241,6 +288,29 @@ export class VGrandMultiplayerClient {
     else this.blockedIds.add(sessionId);
     this.saveBlocklist();
     return this.getBlockedPlayers();
+  }
+
+  /**
+   * Returns a slew-limited monotonic timestamp (ms) suitable for snapshot interpolation buffers.
+   * Smoothly servos clock offset changes to eliminate remote-entity velocity wobble.
+   */
+  public getRenderClockMs(localNowMs = performance.now()): number {
+    if (!this.hasServerOffset) return localNowMs;
+    if (this.lastRenderClockNowMs <= 0) {
+      this.lastRenderClockNowMs = localNowMs;
+      this.renderOffsetMs = this.serverOffsetMs;
+      return localNowMs + this.renderOffsetMs;
+    }
+    const dtMs = Math.max(0, Math.min(250, localNowMs - this.lastRenderClockNowMs));
+    this.lastRenderClockNowMs = localNowMs;
+    const gap = this.serverOffsetMs - this.renderOffsetMs;
+    if (Math.abs(gap) > 250) {
+      this.renderOffsetMs = this.serverOffsetMs;
+    } else {
+      const alpha = 1 - Math.exp(-dtMs / 250);
+      this.renderOffsetMs += gap * alpha;
+    }
+    return localNowMs + this.renderOffsetMs;
   }
 
   public abortPendingRequests(): void {
@@ -255,7 +325,14 @@ export class VGrandMultiplayerClient {
     }
   }
 
-  public async checkHealth(): Promise<{ online: boolean; players?: number; rooms?: number; reason?: string }> {
+  public async checkHealth(): Promise<{
+    online: boolean;
+    players?: number;
+    rooms?: number;
+    patchHz?: number;
+    probeMs?: number;
+    reason?: string;
+  }> {
     this.endpoints = resolveMultiplayerEndpoints();
     if (!this.endpoints.configured) {
       return {
@@ -268,17 +345,28 @@ export class VGrandMultiplayerClient {
     }
     const ctrl = new AbortController();
     this.healthAbortCtrl = ctrl;
+    const t0 = performance.now();
     const timeout = window.setTimeout(() => ctrl.abort(), 12000);
     try {
       const res = await fetch(`${this.endpoints.httpUrl}/health`, { signal: ctrl.signal });
       window.clearTimeout(timeout);
       if (this.healthAbortCtrl === ctrl) this.healthAbortCtrl = null;
       if (!res.ok) return { online: false, reason: `Server returned HTTP ${res.status}` };
-      const data = (await res.json()) as { status?: string; players?: number; rooms?: number };
+      const data = (await res.json()) as {
+        status?: string;
+        players?: number;
+        rooms?: number;
+        patchHz?: number;
+      };
+      if (typeof data.patchHz === 'number' && data.patchHz >= 4) {
+        this.serverPatchHz = data.patchHz;
+      }
       return {
         online: data.status === 'ok',
         players: data.players ?? 0,
         rooms: data.rooms ?? 0,
+        patchHz: data.patchHz,
+        probeMs: Math.round(performance.now() - t0),
       };
     } catch {
       window.clearTimeout(timeout);
@@ -376,6 +464,8 @@ export class VGrandMultiplayerClient {
   public async leaveRoom(): Promise<void> {
     this.abortPendingRequests();
     this.stopTimers();
+    this.detachLifecycleListeners();
+    this.isRecovering = false;
     this.reconnectionToken = null;
     this.hasSyncedInitialSpawn = false;
     if (this.room) {
@@ -393,6 +483,9 @@ export class VGrandMultiplayerClient {
     this.knownPeerIds.clear();
     this.pendingSendQueue.length = 0;
     this.unackedHistory.length = 0;
+    this.lastPatchReceivedAtMs = 0;
+    this.snapshotAgeMs = 0;
+    this.ackDelayMs = 0;
     this.setStatus('offline', null);
     this.callbacks.onLobbyChange?.(null);
   }
@@ -419,9 +512,9 @@ export class VGrandMultiplayerClient {
     const cmd: InputCommand = {
       seq: this.inputSeq,
       clientTick: this.clientTick,
-      moveX: Math.max(-1, Math.min(1, +moveX.toFixed(3))),
-      moveZ: Math.max(-1, Math.min(1, +moveZ.toFixed(3))),
-      yaw: +yaw.toFixed(3),
+      moveX: Math.max(-1, Math.min(1, Math.round(moveX * 1000) / 1000)),
+      moveZ: Math.max(-1, Math.min(1, Math.round(moveZ * 1000) / 1000)),
+      yaw: Math.round(yaw * 1000) / 1000,
       flags,
     };
 
@@ -430,37 +523,56 @@ export class VGrandMultiplayerClient {
       this.pendingSendQueue.splice(0, this.pendingSendQueue.length - MAX_INPUT_BATCH_SIZE);
     }
 
-    this.unackedHistory.push({ seq: cmd.seq, cmd, px: localX, py: localY, pz: localZ });
-    if (this.unackedHistory.length > 90) {
+    this.unackedHistory.push({
+      seq: cmd.seq,
+      cmd,
+      px: localX,
+      py: localY,
+      pz: localZ,
+      sentAtMs: performance.now(),
+    });
+    if (this.unackedHistory.length > 60) {
       this.unackedHistory.shift();
     }
   }
 
   /**
-   * Flushes batched input commands at 20 Hz and monitors send buffer backpressure.
+   * Flushes batched input commands at 20 Hz with WS backpressure protection and zero JSON.stringify overhead.
    */
   public tickNetwork(deltaSec: number): void {
     if (!this.room || this.status !== 'connected') return;
+
+    const wsBufferedBytes = this.getWsBufferedBytes();
 
     this.inputSendAccum += deltaSec;
     const sendInterval = 1 / INPUT_SEND_HZ;
     if (this.inputSendAccum >= sendInterval && this.pendingSendQueue.length > 0) {
       this.inputSendAccum = 0;
-      const batch = this.pendingSendQueue.splice(0, MAX_INPUT_BATCH_SIZE);
-      const payload = {
-        protocolVersion: PROTOCOL_VERSION,
-        worldVersion: WORLD_VERSION,
-        inputs: batch,
-      };
-      try {
-        this.room.send(MSG.INPUT_BATCH, payload);
-        this.txBytesWindow += JSON.stringify(payload).length;
-      } catch {
-        // Socket closing/reconnecting
+
+      // Backpressure guard: if socket send queue is congested, drop older redundant frames
+      // and keep only the latest 2 commands to avoid head-of-line latency pileup
+      if (wsBufferedBytes > CLIENT_WS_BACKPRESSURE_LIMIT_BYTES) {
+        if (this.pendingSendQueue.length > 2) {
+          this.pendingSendQueue.splice(0, this.pendingSendQueue.length - 2);
+        }
+      } else {
+        const batch = this.pendingSendQueue.splice(0, MAX_INPUT_BATCH_SIZE);
+        const payload = {
+          protocolVersion: PROTOCOL_VERSION,
+          worldVersion: WORLD_VERSION,
+          inputs: batch,
+        };
+        try {
+          this.room.send(MSG.INPUT_BATCH, payload);
+          // Analytical compact wire-size estimate (avoids JSON.stringify GC in 20 Hz hot path)
+          this.txBytesWindow += 48 + batch.length * 46;
+        } catch {
+          // Socket closing/reconnecting
+        }
       }
     }
 
-    // Emit rolling bandwidth & RTT metrics once per second
+    // Emit rolling bandwidth & netcode telemetry once per second
     const now = performance.now();
     const elapsedSec = (now - this.bwWindowStartMs) / 1000;
     if (elapsedSec >= 1.0) {
@@ -469,13 +581,24 @@ export class VGrandMultiplayerClient {
       this.rxBytesWindow = 0;
       this.txBytesWindow = 0;
       this.bwWindowStartMs = now;
+      this.snapshotAgeMs =
+        this.lastPatchReceivedAtMs > 0 ? Math.max(0, Math.round(now - this.lastPatchReceivedAtMs)) : 0;
+
       this.callbacks.onNetworkMetrics?.({
         pingMs: this.pingMs,
         jitterMs: this.jitterMs,
         serverTickHz: this.measuredServerTickHz,
+        serverPatchHz: this.serverPatchHz,
+        snapshotAgeMs: this.snapshotAgeMs,
+        interpDelayMs: this.currentInterpDelayMs,
+        ackDelayMs: this.ackDelayMs,
+        correctionCount: this.correctionCount,
+        reconnectCount: this.reconnectCount,
+        wsBufferedBytes,
         rxKbps,
         txKbps,
         remotePlayers: this.knownPeerIds.size,
+        connectionStatus: this.status,
       });
     }
   }
@@ -506,6 +629,12 @@ export class VGrandMultiplayerClient {
     this.room?.send(MSG.REPORT_PLAYER, { targetSessionId, reason });
   }
 
+  private getWsBufferedBytes(): number {
+    const conn = (this.room as unknown as { connection?: { transport?: { ws?: { bufferedAmount?: number } } } })
+      ?.connection;
+    return conn?.transport?.ws?.bufferedAmount ?? 0;
+  }
+
   private async connectWith(
     fn: (client: Client) => Promise<Room<OpenWorldStateInstance>>
   ): Promise<void> {
@@ -531,7 +660,7 @@ export class VGrandMultiplayerClient {
         }
         return;
       }
-      this.attachRoom(room);
+      this.attachRoom(room, false);
     } catch (err) {
       if (myGen !== this.connectGen) return;
       const message = err instanceof Error ? err.message : 'Unable to connect to multiplayer server';
@@ -540,37 +669,83 @@ export class VGrandMultiplayerClient {
     }
   }
 
-  private attachRoom(room: Room<OpenWorldStateInstance>): void {
+  private attachRoom(room: Room<OpenWorldStateInstance>, isReconnect: boolean): void {
     this.room = room;
     this.reconnectionToken = room.reconnectionToken ?? null;
-    this.hasSyncedInitialSpawn = false;
+    this.isRecovering = false;
+    this.hasSyncedInitialSpawn = isReconnect; // Preserve current spawn on reconnect
     this.inputSeq = 0;
     this.clientTick = 0;
     this.pendingSendQueue.length = 0;
     this.unackedHistory.length = 0;
+    this.minRttWindow = Infinity;
+    this.hasServerOffset = false;
+    this.lastRenderClockNowMs = 0;
+    this.lastPatchReceivedAtMs = performance.now();
+
+    if (isReconnect) {
+      this.reconnectCount++;
+    } else {
+      this.correctionCount = 0;
+      this.reconnectCount = 0;
+    }
+
+    // Reset remote interpolation buffers cleanly so entities never glide across stale gaps
+    this.callbacks.onResetInterpolationBuffers?.();
+    this.updateAdaptiveInterpolationDelay();
+    this.attachLifecycleListeners();
     this.setStatus('connected', null);
 
     room.onMessage(MSG.PONG, (msg: PongMessage) => {
-      const now = Date.now();
-      const rtt = Math.max(1, now - msg.clientTime);
-      const delta = Math.abs(rtt - this.lastRtt);
+      const nowWall = Date.now();
+      const nowPerf = performance.now();
+      const rtt = Math.max(1, nowWall - msg.clientTime);
+      const delta = this.lastRtt > 0 ? Math.abs(rtt - this.lastRtt) : 0;
       this.lastRtt = rtt;
-      this.pingMs = this.pingMs === 0 ? rtt : this.pingMs * 0.75 + rtt * 0.25;
-      this.jitterMs = this.jitterMs * 0.8 + delta * 0.2;
+
+      // Reject extreme tab-sleep outlier spikes once RTT is initialized
+      const isOutlier = this.pingMs > 0 && rtt > Math.max(400, this.pingMs * 3.5);
+      if (!isOutlier) {
+        this.pingMs = this.pingMs === 0 ? rtt : this.pingMs * 0.78 + rtt * 0.22;
+        this.jitterMs = this.jitterMs * 0.85 + delta * 0.15;
+        if (rtt < this.minRttWindow) this.minRttWindow = rtt;
+        else this.minRttWindow = this.minRttWindow * 0.98 + rtt * 0.02;
+
+        // NTP/QUIC low-delay-gated clock offset estimation
+        const offsetSample = msg.serverTime + rtt * 0.5 - nowPerf;
+        if (!this.hasServerOffset) {
+          this.serverOffsetMs = offsetSample;
+          this.renderOffsetMs = offsetSample;
+          this.hasServerOffset = true;
+        } else if (rtt <= this.minRttWindow * 1.45) {
+          this.serverOffsetMs = this.serverOffsetMs * 0.88 + offsetSample * 0.12;
+        }
+      }
+
+      if (typeof msg.patchHz === 'number' && msg.patchHz >= 4 && msg.patchHz <= 60) {
+        this.serverPatchHz = msg.patchHz;
+      }
 
       if (this.lastTickTimeMs > 0 && msg.serverTick > this.lastServerTick) {
-        const dtSec = (now - this.lastTickTimeMs) / 1000;
+        const dtSec = (nowWall - this.lastTickTimeMs) / 1000;
         if (dtSec > 0.2) {
           this.measuredServerTickHz = Math.round((msg.serverTick - this.lastServerTick) / dtSec);
         }
       }
       this.lastServerTick = msg.serverTick;
-      this.lastTickTimeMs = now;
+      this.lastTickTimeMs = nowWall;
+
+      this.updateAdaptiveInterpolationDelay();
     });
 
     room.onStateChange((state) => {
-      this.rxBytesWindow += 160; // Conservative delta estimate per patch
-      this.syncStateToLocal(state);
+      const now = performance.now();
+      this.lastPatchReceivedAtMs = now;
+      const peerCount = state.players?.size ?? 1;
+      const activeVehCount = state.vehicles?.size ?? 0;
+      // Compact binary delta estimate proportional to visible entities
+      this.rxBytesWindow += 28 + peerCount * 36 + Math.min(4, activeVehCount) * 20;
+      this.syncStateToLocal(state, now);
     });
 
     room.onLeave((code) => {
@@ -579,6 +754,7 @@ export class VGrandMultiplayerClient {
       if (code !== 1000 && code !== 4000 && this.reconnectionToken && this.client) {
         this.attemptReconnect();
       } else {
+        this.detachLifecycleListeners();
         this.room = null;
         this.setStatus('offline', null);
         this.callbacks.onLobbyChange?.(null);
@@ -598,6 +774,54 @@ export class VGrandMultiplayerClient {
     this.room.send(MSG.PING, { clientTime: Date.now() });
   }
 
+  private updateAdaptiveInterpolationDelay(): void {
+    const next = computeAdaptiveInterpolationDelayMs(this.serverPatchHz, this.jitterMs);
+    if (Math.abs(next - this.currentInterpDelayMs) >= 4) {
+      this.currentInterpDelayMs = next;
+      this.callbacks.onInterpolationDelayChange?.(next);
+    }
+  }
+
+  private onBrowserOnline = (): void => {
+    if (this.status === 'reconnecting' && this.reconnectionToken && this.client && !this.isRecovering) {
+      this.attemptReconnect();
+    } else if (this.room && this.status === 'connected') {
+      try {
+        this.room.send(MSG.PING, { clientTime: Date.now() });
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  private onVisibilityChange = (): void => {
+    if (typeof document === 'undefined' || document.hidden) return;
+    if (this.room && this.status === 'connected') {
+      // Tab resumed: reset stale prediction backlog and probe fresh server time immediately
+      this.unackedHistory.length = 0;
+      this.lastRenderClockNowMs = 0;
+      try {
+        this.room.send(MSG.PING, { clientTime: Date.now() });
+      } catch {
+        // ignore
+      }
+    }
+  };
+
+  private attachLifecycleListeners(): void {
+    if (this.lifecycleListenersAttached || typeof window === 'undefined') return;
+    this.lifecycleListenersAttached = true;
+    window.addEventListener('online', this.onBrowserOnline);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+  }
+
+  private detachLifecycleListeners(): void {
+    if (!this.lifecycleListenersAttached || typeof window === 'undefined') return;
+    this.lifecycleListenersAttached = false;
+    window.removeEventListener('online', this.onBrowserOnline);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+  }
+
   private attemptReconnect(): void {
     const token = this.reconnectionToken;
     const client = this.client;
@@ -606,18 +830,36 @@ export class VGrandMultiplayerClient {
       return;
     }
 
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    this.isRecovering = true;
     this.setStatus('reconnecting', 'Connection lost — attempting automatic recovery...');
     let attempts = 0;
+    const maxAttempts = 5;
 
     const tryOnce = async () => {
+      if (!this.isRecovering) return;
       attempts++;
       try {
         const recovered = await client.reconnect<OpenWorldStateInstance>(token);
-        this.attachRoom(recovered);
+        if (!this.isRecovering) {
+          await recovered.leave(true).catch(() => {});
+          return;
+        }
+        this.attachRoom(recovered, true);
       } catch {
-        if (attempts < 4) {
-          this.reconnectTimer = window.setTimeout(tryOnce, 1800 * attempts);
+        if (!this.isRecovering) return;
+        if (attempts < maxAttempts) {
+          // Exponential backoff with randomized jitter (avoids thundering herd on Render Free)
+          const baseMs = Math.min(10000, 1000 * Math.pow(2, attempts - 1));
+          const jitterMs = Math.round(Math.random() * 450);
+          this.reconnectTimer = window.setTimeout(tryOnce, baseMs + jitterMs);
         } else {
+          this.isRecovering = false;
+          this.detachLifecycleListeners();
           this.room = null;
           this.reconnectionToken = null;
           this.setStatus('error', 'Reconnection timed out. You can switch to Single-Player anytime.');
@@ -626,13 +868,13 @@ export class VGrandMultiplayerClient {
       }
     };
 
-    this.reconnectTimer = window.setTimeout(tryOnce, 1200);
+    const initialDelayMs = 800 + Math.round(Math.random() * 350);
+    this.reconnectTimer = window.setTimeout(tryOnce, initialDelayMs);
   }
 
-  private syncStateToLocal(state: OpenWorldStateInstance): void {
+  private syncStateToLocal(state: OpenWorldStateInstance, nowMs: number): void {
     if (!this.room || !state) return;
     const localId = this.room.sessionId;
-    const nowMs = performance.now();
     const seenIds = new Set<string>();
     const lobbyPlayers: LobbyPlayerInfo[] = [];
 
@@ -657,7 +899,7 @@ export class VGrandMultiplayerClient {
           });
           return;
         }
-        this.reconcileLocalPlayer(p);
+        this.reconcileLocalPlayer(p, nowMs);
         return;
       }
 
@@ -691,7 +933,7 @@ export class VGrandMultiplayerClient {
       }
     }
 
-    // Sync shared authoritative vehicles so all players see driven cars, bikes, ATVs, boats & choppers
+    // Sync shared authoritative vehicles with snapshot timestamps for smooth interpolation
     if (this.callbacks.onVehicleSync && state.vehicles) {
       const vehicleList: RemoteVehicleSnapshot[] = [];
       state.vehicles.forEach((v) => {
@@ -709,6 +951,7 @@ export class VGrandMultiplayerClient {
           speed: v.speed,
           steer: v.steer,
           rotorRpm: v.rotorRpm,
+          receivedAtMs: nowMs,
         });
       });
       this.callbacks.onVehicleSync(vehicleList, localId);
@@ -736,27 +979,36 @@ export class VGrandMultiplayerClient {
     });
   }
 
-  private reconcileLocalPlayer(serverPlayer: PlayerStateInstance): void {
+  private reconcileLocalPlayer(serverPlayer: PlayerStateInstance, nowMs: number): void {
     const ackSeq = serverPlayer.lastProcessedSeq || 0;
     if (ackSeq <= 0) return;
 
     // Discard acknowledged entries while finding the predicted state at ackSeq
-    let matched: { px: number; py: number; pz: number } | null = null;
+    let matched: { px: number; py: number; pz: number; sentAtMs: number } | null = null;
     while (this.unackedHistory.length > 0 && this.unackedHistory[0].seq <= ackSeq) {
       const entry = this.unackedHistory.shift()!;
       if (entry.seq === ackSeq) matched = entry;
     }
 
     if (!matched) return;
-    // Delta-offset reconciliation: compare server pos at ackSeq against our predicted pos at ackSeq
-    // (NOT against current pos 100ms later!) so high-speed movement never rubber-bands backwards!
+    this.ackDelayMs = Math.max(0, Math.round(nowMs - matched.sentAtMs));
+
+    // Delta-offset reconciliation: compare authoritative server pos at ackSeq against predicted pos at ackSeq
+    // so RTT latency never pulls a moving player backwards into past coordinates!
     const dx = serverPlayer.x - matched.px;
     const dy = serverPlayer.y - matched.py;
     const dz = serverPlayer.z - matched.pz;
     const err = Math.hypot(dx, dz);
-    const silentThreshold = Math.max(RECONCILE_SILENT_THRESHOLD_M, 0.75);
-    const snapThreshold = Math.max(RECONCILE_SNAP_THRESHOLD_M, 6.5);
+    const inVehicle = Boolean(serverPlayer.inVehicleId);
+    const silentThreshold = Math.max(RECONCILE_SILENT_THRESHOLD_M, inVehicle ? 0.75 : 0.4);
+    const snapThreshold = Math.max(RECONCILE_SNAP_THRESHOLD_M, 6.0);
     if (err < silentThreshold) return;
+
+    const snap = err >= snapThreshold;
+    if (snap) {
+      this.unackedHistory.length = 0;
+    }
+    this.correctionCount++;
 
     this.callbacks.onLocalReconcile?.({
       x: serverPlayer.x,
@@ -767,7 +1019,7 @@ export class VGrandMultiplayerClient {
       dz,
       yaw: serverPlayer.yaw,
       lastProcessedSeq: ackSeq,
-      snap: err >= snapThreshold,
+      snap,
     });
   }
 

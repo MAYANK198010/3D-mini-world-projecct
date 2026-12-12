@@ -4,10 +4,11 @@
  */
 
 /**
- * Headless Multi-Client Load Test Harness (Phase 10).
- * Spins up the real VGrand Colyseus 0.18 server locally and connects N concurrent
- * @colyseus/sdk clients streaming 20 Hz batched inputs, measuring actual server
- * event-loop/tick p50/p95/p99 latency, RSS memory, and connection stability.
+ * Headless Multi-Client Load & Netcode Benchmark Harness (Phase 15).
+ * Spins up the real VGrand Colyseus 0.18 server configured to Render Free limits
+ * (4 players/room, 2 rooms, 8 global connections, 12 Hz patches, 30 Hz sim)
+ * and benchmarks 1, 2, 4 (1 room) and 8 (2 rooms x 4) active players streaming
+ * 20 Hz batched inputs, plus an idle-suppression tier.
  */
 
 import { performance } from 'node:perf_hooks';
@@ -25,37 +26,69 @@ function percentile(sorted: number[], p: number): number {
   return +sorted[idx].toFixed(2);
 }
 
-async function runTier(baseWs: string, playerCount: number, durationMs = 2500) {
+interface HealthSnapshot {
+  rooms: number;
+  players: number;
+  simHz: number;
+  patchHz: number;
+  cpuPercent: number;
+  eventLoopDelayMs: { p50: number; p95: number; max: number };
+  simTickMs: { p50: number; p95: number };
+  missedTicks: number;
+  messagesPerSec: number;
+  suppressedSchemaWrites: number;
+  memoryMB: { rss: number; heapUsed: number };
+}
+
+async function runTier(
+  baseWs: string,
+  baseHttp: string,
+  totalPlayers: number,
+  roomCount: number,
+  durationMs = 2500,
+  idleMode = false
+) {
   const client = new Client(baseWs);
   const rooms: Room<OpenWorldStateInstance>[] = [];
   const tickDeltas: number[] = [];
 
-  // Create host room then join N-1 peers
-  const host = await client.create<OpenWorldStateInstance>('open_world', {
-    name: 'Bot_0',
-    skin: 'luffy',
-    roomName: `LoadTest_${playerCount}P`,
-    isPrivate: false,
-    maxPlayers: Math.max(8, playerCount),
-    protocolVersion: PROTOCOL_VERSION,
-    worldVersion: WORLD_VERSION,
-    clientToken: `load_${playerCount}_0`,
-  });
-  rooms.push(host);
+  const perRoom = Math.ceil(totalPlayers / roomCount);
+  let created = 0;
 
-  const joins = [];
-  for (let i = 1; i < playerCount; i++) {
-    joins.push(
-      client.joinById<OpenWorldStateInstance>(host.roomId, {
-        name: `Bot_${i}`,
-        skin: i % 2 === 0 ? 'soldier' : 'maxim',
-        protocolVersion: PROTOCOL_VERSION,
-        worldVersion: WORLD_VERSION,
-        clientToken: `load_${playerCount}_${i}`,
-      })
-    );
+  for (let rIdx = 0; rIdx < roomCount; rIdx++) {
+    const countForThisRoom = Math.min(perRoom, totalPlayers - created);
+    if (countForThisRoom <= 0) break;
+
+    const host = await client.create<OpenWorldStateInstance>('open_world', {
+      name: `Bot_${rIdx}_0`,
+      skin: 'luffy',
+      roomName: `Bench_${totalPlayers}P_R${rIdx}`,
+      isPrivate: false,
+      maxPlayers: 4,
+      protocolVersion: PROTOCOL_VERSION,
+      worldVersion: WORLD_VERSION,
+      clientToken: `bench_${totalPlayers}_${rIdx}_0_${idleMode ? 'idle' : 'act'}`,
+    });
+    rooms.push(host);
+    created++;
+
+    const joins: Promise<Room<OpenWorldStateInstance>>[] = [];
+    for (let i = 1; i < countForThisRoom; i++) {
+      joins.push(
+        client.joinById<OpenWorldStateInstance>(host.roomId, {
+          name: `Bot_${rIdx}_${i}`,
+          skin: i % 2 === 0 ? 'soldier' : 'maxim',
+          protocolVersion: PROTOCOL_VERSION,
+          worldVersion: WORLD_VERSION,
+          clientToken: `bench_${totalPlayers}_${rIdx}_${i}_${idleMode ? 'idle' : 'act'}`,
+        })
+      );
+      created++;
+    }
+    if (joins.length > 0) {
+      rooms.push(...(await Promise.all(joins)));
+    }
   }
-  rooms.push(...(await Promise.all(joins)));
 
   let seq = 0;
   let packetsSent = 0;
@@ -66,7 +99,6 @@ async function runTier(baseWs: string, playerCount: number, durationMs = 2500) {
     });
   }
 
-  // Measure actual 33.3ms timer loop drift / execution jitter on server process
   let lastTick = performance.now();
   const monitorTimer = setInterval(() => {
     const now = performance.now();
@@ -74,52 +106,68 @@ async function runTier(baseWs: string, playerCount: number, durationMs = 2500) {
     lastTick = now;
   }, 33);
 
-  // Stream 20 Hz movement batches from all N clients
-  const inputTimer = setInterval(() => {
-    seq++;
-    for (let i = 0; i < rooms.length; i++) {
-      const yaw = (seq * 0.08 + i) % (Math.PI * 2);
-      rooms[i].send(MSG.INPUT_BATCH, {
-        protocolVersion: PROTOCOL_VERSION,
-        worldVersion: WORLD_VERSION,
-        inputs: [
-          {
-            seq,
-            clientTick: seq,
-            moveX: Math.sin(yaw),
-            moveZ: Math.cos(yaw),
-            yaw,
-            flags: i % 3 === 0 ? InputFlag.SPRINT : 0,
-          },
-        ],
-      });
-      packetsSent++;
-    }
-  }, 50);
+  const inputTimer = idleMode
+    ? null
+    : setInterval(() => {
+        seq++;
+        for (let i = 0; i < rooms.length; i++) {
+          const yaw = (seq * 0.08 + i) % (Math.PI * 2);
+          rooms[i].send(MSG.INPUT_BATCH, {
+            protocolVersion: PROTOCOL_VERSION,
+            worldVersion: WORLD_VERSION,
+            inputs: [
+              {
+                seq,
+                clientTick: seq,
+                moveX: Math.sin(yaw),
+                moveZ: Math.cos(yaw),
+                yaw,
+                flags: i % 3 === 0 ? InputFlag.SPRINT : 0,
+              },
+            ],
+          });
+          packetsSent++;
+        }
+      }, 50);
 
   await wait(durationMs);
-  clearInterval(inputTimer);
+
+  // Sample real /health server telemetry while rooms & clients are active
+  const healthRes = await fetch(`${baseHttp}/health`);
+  const health = (await healthRes.json()) as HealthSnapshot;
+
+  if (inputTimer) clearInterval(inputTimer);
   clearInterval(monitorTimer);
 
-  const mem = process.memoryUsage();
   const sorted = tickDeltas.sort((a, b) => a - b);
   const result = {
-    players: playerCount,
-    connectedRooms: rooms.length,
+    label: idleMode ? `${totalPlayers}P_${roomCount}R_idle` : `${totalPlayers}P_${roomCount}R_active`,
+    players: totalPlayers,
+    rooms: roomCount,
     durationMs,
     packetsSent,
     stateUpdatesReceived,
+    patchesPerClientPerSec: +(stateUpdatesReceived / Math.max(1, totalPlayers) / (durationMs / 1000)).toFixed(1),
     loopJitterMs: {
       p50: percentile(sorted, 50),
       p95: percentile(sorted, 95),
       p99: percentile(sorted, 99),
     },
-    rssMB: +(mem.rss / 1048576).toFixed(1),
-    heapUsedMB: +(mem.heapUsed / 1048576).toFixed(1),
+    server: {
+      simHz: health.simHz,
+      patchHz: health.patchHz,
+      simTickMs: health.simTickMs,
+      eventLoopDelayMs: health.eventLoopDelayMs,
+      missedTicks: health.missedTicks,
+      messagesPerSec: health.messagesPerSec,
+      suppressedSchemaWrites: health.suppressedSchemaWrites,
+      cpuPercent: health.cpuPercent,
+      memoryMB: health.memoryMB,
+    },
   };
 
   await Promise.all(rooms.map((r) => r.leave(true).catch(() => {})));
-  await wait(150);
+  await wait(200);
   return result;
 }
 
@@ -129,16 +177,25 @@ async function main() {
     host: '127.0.0.1',
     nodeEnv: 'test',
     enableDevVite: false,
+    maxGlobalConnections: 8,
+    maxRooms: 2,
+    defaultMaxPlayersPerRoom: 4,
+    hardMaxPlayersPerRoom: 4,
+    serverPatchHz: 12,
+    emptyRoomGraceSeconds: 1,
   });
 
   try {
     const baseWs = `ws://127.0.0.1:${server.port}`;
-    const tiers = [2, 8, 16];
+    const baseHttp = `http://127.0.0.1:${server.port}`;
     const results = [];
-    for (const n of tiers) {
-      results.push(await runTier(baseWs, n, 2200));
-    }
-    console.log(JSON.stringify({ loadTest: 'vgrand-colyseus-0.18', results }, null, 2));
+    results.push(await runTier(baseWs, baseHttp, 1, 1, 2000, false));
+    results.push(await runTier(baseWs, baseHttp, 2, 1, 2200, false));
+    results.push(await runTier(baseWs, baseHttp, 4, 1, 2400, false));
+    results.push(await runTier(baseWs, baseHttp, 4, 1, 2000, true));
+    results.push(await runTier(baseWs, baseHttp, 8, 2, 2600, false));
+
+    console.log(JSON.stringify({ loadTest: 'vgrand-colyseus-0.18-render-free', results }, null, 2));
   } finally {
     await server.close();
   }

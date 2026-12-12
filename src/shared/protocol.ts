@@ -16,10 +16,26 @@ export const INTEREST_NEAR_RADIUS_M = 160;
 export const INTEREST_SUBSCRIBE_RADIUS_M = 260;
 export const INTEREST_UNSUBSCRIBE_RADIUS_M = 320; // 60m hysteresis band prevents boundary churn
 
-export const INTERPOLATION_DELAY_MS = 100;
+export const INTERPOLATION_DELAY_MS = 165; // Tuned for 12 Hz server patches (~2x 83.3ms patch interval)
+export const MIN_INTERPOLATION_DELAY_MS = 140;
+export const MAX_INTERPOLATION_DELAY_MS = 260;
 export const MAX_EXTRAPOLATION_MS = 150;
+export const STALE_EXTRAPOLATION_CUTOFF_MS = 450; // Freeze extrapolation safely if peer stalls beyond cutoff
 export const RECONCILE_SILENT_THRESHOLD_M = 0.06;
 export const RECONCILE_SNAP_THRESHOLD_M = 3.2;
+
+/**
+ * Computes jitter-adaptive snapshot interpolation delay in ms.
+ * Targets ~1.85x the server patch interval plus 2.5x measured RFC-3550 jitter,
+ * clamped safely between MIN_INTERPOLATION_DELAY_MS (140ms) and MAX_INTERPOLATION_DELAY_MS (260ms).
+ */
+export function computeAdaptiveInterpolationDelayMs(patchHz: number, jitterMs: number): number {
+  const safePatchHz = Math.max(4, Math.min(60, Number.isFinite(patchHz) ? patchHz : 12));
+  const safeJitter = Math.max(0, Math.min(200, Number.isFinite(jitterMs) ? jitterMs : 0));
+  const patchIntervalMs = 1000 / safePatchHz;
+  const raw = Math.round(patchIntervalMs * 1.85 + safeJitter * 2.5);
+  return Math.max(MIN_INTERPOLATION_DELAY_MS, Math.min(MAX_INTERPOLATION_DELAY_MS, raw));
+}
 
 export const DEFAULT_ROOM_MAX_PLAYERS = 4;
 export const HARD_ROOM_MAX_PLAYERS = 16;
@@ -61,6 +77,8 @@ export interface PongMessage {
   clientTime: number;
   serverTime: number;
   serverTick: number;
+  patchHz?: number;
+  simHz?: number;
 }
 
 export interface DoorToggleMessage {

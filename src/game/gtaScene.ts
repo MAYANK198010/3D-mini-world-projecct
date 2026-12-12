@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { buildGTAWorld, WorldProps, getWaveHeight } from './worldGenerator';
+import { buildGTAWorld, DriveableVehicle, WorldProps, getWaveHeight } from './worldGenerator';
 import { PlayerController } from './playerController';
 import {
   PlayerStats,
@@ -21,6 +21,7 @@ import { gameAudio } from '../audio/soundEngine';
 import { detectDeviceEnvironment } from '../utils/deviceDetector';
 import {
   loadSavedGraphicsSettings,
+  NetworkMetricsInput,
   PerformanceMonitor,
   REFERENCE_VIEWPOINTS,
   saveGraphicsSettings,
@@ -28,7 +29,14 @@ import {
 } from './perfMonitor';
 import { RemotePlayerManager } from './remotePlayerManager';
 import { RemoteVehicleSnapshot } from './multiplayerClient';
-import { SIM_FIXED_DT } from '../shared/protocol';
+import {
+  INTERPOLATION_DELAY_MS,
+  MAX_EXTRAPOLATION_MS,
+  MAX_INTERPOLATION_DELAY_MS,
+  MIN_INTERPOLATION_DELAY_MS,
+  SIM_FIXED_DT,
+  STALE_EXTRAPOLATION_CUTOFF_MS,
+} from '../shared/protocol';
 
 interface AtmosphereKeyframe {
   t: number; // 0.0 (midnight) -> 0.25 (06:00 sunrise) -> 0.50 (12:00 noon) -> 0.75 (18:00 sunset) -> 1.0
@@ -273,19 +281,31 @@ export class GTAScene {
   public onPerformanceUpdate?: (snapshot: PerformanceSnapshot) => void;
   public onSimulationTick?: (dt: number) => void;
   private hudSyncAccum: number = 0;
+  private lastHudSpeedKmh: number = -1;
+  private lastHudPosX: number = NaN;
+  private lastHudPosZ: number = NaN;
+  private lastHudZone: string = '';
 
-  // Authoritative remote-vehicle interpolation state (active ONLY in online multiplayer)
+  // O(1) vehicle lookup map + timestamped snapshot-buffered remote vehicle interpolation
+  private vehicleById = new Map<string, DriveableVehicle>();
+  private remoteVehicleInterpDelayMs: number = INTERPOLATION_DELAY_MS;
   private remoteVehicleStates = new Map<
     string,
     {
       driverSessionId: string;
-      targetX: number;
-      targetY: number;
-      targetZ: number;
-      targetYaw: number;
-      speed: number;
-      steer: number;
-      rotorRpm: number;
+      samples: Array<{
+        t: number;
+        x: number;
+        y: number;
+        z: number;
+        vx: number;
+        vz: number;
+        yaw: number;
+        speed: number;
+        steer: number;
+        rotorRpm: number;
+      }>;
+      hasInitializedPos: boolean;
     }
   >();
 
@@ -517,8 +537,11 @@ export class GTAScene {
     this.scene.add(this.activeHeadlight);
     this.scene.add(this.headlightTarget);
 
-    // 8. Build GTA Open World
+    // 8. Build GTA Open World + O(1) Vehicle ID index
     this.world = buildGTAWorld(this.scene);
+    for (let i = 0; i < this.world.vehicles.length; i++) {
+      this.vehicleById.set(this.world.vehicles[i].id, this.world.vehicles[i]);
+    }
 
     // 9. Instantiate Particle System
     this.particleSystem = new ParticleSystem(this.scene);
@@ -526,7 +549,7 @@ export class GTAScene {
     // 9B. Instantiate Multiplayer Remote Player Renderer
     this.remotePlayers = new RemotePlayerManager(this.scene);
     this.remotePlayers.setVehicleTransformProvider((vehicleId) => {
-      const v = this.world.vehicles.find((veh) => veh.id === vehicleId);
+      const v = this.vehicleById.get(vehicleId);
       if (!v) return null;
       return {
         x: v.position.x,
@@ -612,18 +635,28 @@ export class GTAScene {
     };
   }
 
-  public updateNetworkTelemetry(metrics: {
-    pingMs: number;
-    jitterMs: number;
-    serverTickHz: number;
-    rxKbps: number;
-    txKbps: number;
-    remotePlayers: number;
-  }) {
+  public setRemoteInterpolationDelayMs(delayMs: number): void {
+    const clamped = Math.max(
+      MIN_INTERPOLATION_DELAY_MS,
+      Math.min(MAX_INTERPOLATION_DELAY_MS, delayMs)
+    );
+    this.remoteVehicleInterpDelayMs = clamped;
+    this.remotePlayers.setInterpolationDelayMs(clamped);
+  }
+
+  public resetRemoteInterpolationBuffers(): void {
+    this.remotePlayers.resetBuffers();
+    for (const st of this.remoteVehicleStates.values()) {
+      st.samples.length = 0;
+      st.hasInitializedPos = false;
+    }
+  }
+
+  public updateNetworkTelemetry(metrics: Partial<NetworkMetricsInput>) {
     this.perfMonitor.updateNetworkMetrics(metrics);
-    // Network-bound adaptation: widen interpolation buffer without touching rendering or physics
-    const targetInterp = metrics.jitterMs > 35 || metrics.pingMs > 150 ? 155 : 100;
-    this.remotePlayers.setInterpolationDelayMs(targetInterp);
+    if (typeof metrics.interpDelayMs === 'number' && metrics.interpDelayMs > 0) {
+      this.setRemoteInterpolationDelayMs(metrics.interpDelayMs);
+    }
   }
 
   public applyGraphicsSettings(next: GraphicsSettings) {
@@ -655,7 +688,8 @@ export class GTAScene {
     this.world.chunkStreamer.setShadowsEnabled(enableShadows);
     if (enableShadows) {
       const shadowSize = cfg.shadowMapSize;
-      const shadowSpan = this.resolvedTier === 'high' ? 55 : 38;
+      const isHighShadow = this.resolvedTier === 'high' || this.resolvedTier === 'ultra';
+      const shadowSpan = isHighShadow ? 55 : 38;
       if (this.sunLight.shadow.mapSize.width !== shadowSize) {
         this.sunLight.shadow.mapSize.width = shadowSize;
         this.sunLight.shadow.mapSize.height = shadowSize;
@@ -666,7 +700,7 @@ export class GTAScene {
       this.sunLight.shadow.camera.right = shadowSpan;
       this.sunLight.shadow.camera.top = shadowSpan;
       this.sunLight.shadow.camera.bottom = -shadowSpan;
-      this.sunLight.shadow.camera.far = this.resolvedTier === 'high' ? 280 : 210;
+      this.sunLight.shadow.camera.far = isHighShadow ? 280 : 210;
       this.sunLight.shadow.camera.updateProjectionMatrix();
     }
     this.renderer.shadowMap.needsUpdate = true;
@@ -691,7 +725,7 @@ export class GTAScene {
   }
 
   public cycleGraphicsQuality(): GraphicsQuality {
-    const order: GraphicsQuality[] = ['auto', 'ultra_low', 'low', 'medium', 'high'];
+    const order: GraphicsQuality[] = ['auto', 'ultra_low', 'low', 'medium', 'high', 'ultra'];
     const next = order[(order.indexOf(this.graphicsQuality) + 1) % order.length];
     this.setGraphicsQuality(next);
     return next;
@@ -745,7 +779,8 @@ export class GTAScene {
 
   public syncRemoteVehicles(snapshots: RemoteVehicleSnapshot[], localSessionId: string): void {
     const seen = new Set<string>();
-    for (const snap of snapshots) {
+    for (let i = 0; i < snapshots.length; i++) {
+      const snap = snapshots[i];
       seen.add(snap.id);
       // Do not overwrite the vehicle the local player is actively driving
       if (
@@ -756,18 +791,32 @@ export class GTAScene {
         continue;
       }
 
-      const prev = this.remoteVehicleStates.get(snap.id);
-      if (snap.driverSessionId !== '' || prev) {
-        this.remoteVehicleStates.set(snap.id, {
-          driverSessionId: snap.driverSessionId,
-          targetX: snap.x,
-          targetY: snap.y,
-          targetZ: snap.z,
-          targetYaw: snap.yaw,
+      let entry = this.remoteVehicleStates.get(snap.id);
+      if (snap.driverSessionId !== '' || entry) {
+        if (!entry) {
+          entry = {
+            driverSessionId: snap.driverSessionId,
+            samples: [],
+            hasInitializedPos: false,
+          };
+          this.remoteVehicleStates.set(snap.id, entry);
+        }
+        entry.driverSessionId = snap.driverSessionId;
+        entry.samples.push({
+          t: snap.receivedAtMs,
+          x: snap.x,
+          y: snap.y,
+          z: snap.z,
+          vx: snap.vx,
+          vz: snap.vz,
+          yaw: snap.yaw,
           speed: snap.speed,
           steer: snap.steer,
           rotorRpm: snap.rotorRpm,
         });
+        if (entry.samples.length > 16) {
+          entry.samples.splice(0, entry.samples.length - 16);
+        }
       }
     }
 
@@ -787,53 +836,105 @@ export class GTAScene {
     return Boolean(state && state.driverSessionId !== '');
   }
 
-  private updateRemoteVehicles(deltaSec: number): void {
+  private updateRemoteVehicles(deltaSec: number, nowMs: number): void {
     if (this.remoteVehicleStates.size === 0) return;
     const dt = Math.min(0.1, Math.max(0.001, deltaSec));
+    const renderTime = nowMs - this.remoteVehicleInterpDelayMs;
 
     for (const [id, st] of this.remoteVehicleStates.entries()) {
-      const v = this.world.vehicles.find((veh) => veh.id === id);
-      if (!v) continue;
+      const v = this.vehicleById.get(id);
+      if (!v || st.samples.length === 0) continue;
       if (this.player.inVehicle && this.player.activeVehicle?.id === id) continue;
 
-      const dist = Math.hypot(st.targetX - v.position.x, st.targetZ - v.position.z);
-      if (dist > 25) {
-        v.position.set(st.targetX, st.targetY, st.targetZ);
-        v.heading = st.targetYaw;
+      const samples = st.samples;
+      let targetX = v.position.x;
+      let targetY = v.position.y;
+      let targetZ = v.position.z;
+      let targetYaw = v.heading;
+      let speed = 0;
+      let steer = 0;
+      let rotorRpm = 0;
+
+      if (samples.length === 1 || renderTime <= samples[0].t) {
+        const s = samples[0];
+        targetX = s.x;
+        targetY = s.y;
+        targetZ = s.z;
+        targetYaw = s.yaw;
+        speed = s.speed;
+        steer = s.steer;
+        rotorRpm = s.rotorRpm;
+      } else if (renderTime >= samples[samples.length - 1].t) {
+        const last = samples[samples.length - 1];
+        const ageMs = Math.max(0, renderTime - last.t);
+        const isStale = ageMs > STALE_EXTRAPOLATION_CUTOFF_MS;
+        const extrapSec = isStale ? 0 : Math.min(MAX_EXTRAPOLATION_MS, ageMs) / 1000;
+        targetX = last.x + last.vx * extrapSec;
+        targetY = last.y;
+        targetZ = last.z + last.vz * extrapSec;
+        targetYaw = last.yaw;
+        speed = isStale ? 0 : last.speed;
+        steer = last.steer;
+        rotorRpm = last.rotorRpm;
       } else {
-        v.position.x = THREE.MathUtils.damp(v.position.x, st.targetX, 14, dt);
-        v.position.y = THREE.MathUtils.damp(v.position.y, st.targetY, 14, dt);
-        v.position.z = THREE.MathUtils.damp(v.position.z, st.targetZ, 14, dt);
-        const yawDiff = ((st.targetYaw - v.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-        v.heading += yawDiff * (1 - Math.exp(-14 * dt));
+        for (let i = 0; i < samples.length - 1; i++) {
+          const a = samples[i];
+          const b = samples[i + 1];
+          if (renderTime >= a.t && renderTime <= b.t) {
+            const span = Math.max(1, b.t - a.t);
+            const alpha = (renderTime - a.t) / span;
+            targetX = a.x + (b.x - a.x) * alpha;
+            targetY = a.y + (b.y - a.y) * alpha;
+            targetZ = a.z + (b.z - a.z) * alpha;
+            const yawDiff = ((b.yaw - a.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+            targetYaw = a.yaw + yawDiff * alpha;
+            speed = a.speed + (b.speed - a.speed) * alpha;
+            steer = a.steer + (b.steer - a.steer) * alpha;
+            rotorRpm = a.rotorRpm + (b.rotorRpm - a.rotorRpm) * alpha;
+            break;
+          }
+        }
       }
 
-      v.speed = st.speed;
-      v.steerAngle = st.steer;
+      const dist = Math.hypot(targetX - v.position.x, targetZ - v.position.z);
+      if (!st.hasInitializedPos || dist > 25) {
+        v.position.set(targetX, targetY, targetZ);
+        v.heading = targetYaw;
+        st.hasInitializedPos = true;
+      } else {
+        v.position.x = THREE.MathUtils.damp(v.position.x, targetX, 18, dt);
+        v.position.y = THREE.MathUtils.damp(v.position.y, targetY, 18, dt);
+        v.position.z = THREE.MathUtils.damp(v.position.z, targetZ, 18, dt);
+        const yawDiff = ((targetYaw - v.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+        v.heading += yawDiff * (1 - Math.exp(-18 * dt));
+      }
+
+      v.speed = speed;
+      v.steerAngle = steer;
       v.group.position.copy(v.position);
       v.group.rotation.y = v.heading;
 
       // Animate spinning wheels & steering on remotely driven land vehicles
-      if (v.wheels && v.wheels.length > 0 && Math.abs(st.speed) > 0.1) {
-        const wheelSpin = st.speed * dt * 2.2;
+      if (v.wheels && v.wheels.length > 0 && Math.abs(speed) > 0.1) {
+        const wheelSpin = speed * dt * 2.2;
         for (let i = 0; i < v.wheels.length; i++) {
           v.wheels[i].rotation.x += wheelSpin;
         }
       }
-      if (v.frontLeftSteerPivot) v.frontLeftSteerPivot.rotation.y = -st.steer;
-      if (v.frontRightSteerPivot) v.frontRightSteerPivot.rotation.y = -st.steer;
-      if (v.forkPivot) v.forkPivot.rotation.y = -st.steer;
+      if (v.frontLeftSteerPivot) v.frontLeftSteerPivot.rotation.y = -steer;
+      if (v.frontRightSteerPivot) v.frontRightSteerPivot.rotation.y = -steer;
+      if (v.forkPivot) v.forkPivot.rotation.y = -steer;
 
       // Animate spinning helicopter blades when remotely flown
       if (v.type === 'helicopter') {
-        v.rotorRpm = THREE.MathUtils.damp(v.rotorRpm ?? 0, st.rotorRpm, 4, dt);
+        v.rotorRpm = THREE.MathUtils.damp(v.rotorRpm ?? 0, rotorRpm, 4, dt);
         v.rotorAngle = (v.rotorAngle ?? 0) + ((v.rotorRpm ?? 0) * ((Math.PI * 2) / 60)) * dt;
         if (v.mainRotor) v.mainRotor.rotation.y = v.rotorAngle;
         if (v.tailRotor) v.tailRotor.rotation.z = v.rotorAngle * 4.5;
       }
 
       // Release entry once parked and converged
-      if (st.driverSessionId === '' && Math.abs(st.speed) < 0.08 && dist < 0.15) {
+      if (st.driverSessionId === '' && Math.abs(speed) < 0.08 && dist < 0.15) {
         this.remoteVehicleStates.delete(id);
       }
     }
@@ -926,6 +1027,7 @@ export class GTAScene {
       this.renderFrameCounter++;
 
       // 1. Independent Fixed-Timestep Simulation Loop (30 Hz base, spiral-of-death clamped)
+      const simStartMs = performance.now();
       this.simAccumulator = Math.min(SIM_FIXED_DT * 3, this.simAccumulator + Math.min(0.1, wallDeltaMs / 1000));
       let simSteps = 0;
       while (this.simAccumulator >= SIM_FIXED_DT && simSteps < 3) {
@@ -961,10 +1063,13 @@ export class GTAScene {
         );
         this.particleSystem.update(SIM_FIXED_DT);
       }
+      const simWorkMs = performance.now() - simStartMs;
 
       // 2. Render-rate remote multiplayer vehicle & peer interpolation + velocity-aware chunk streaming
-      this.updateRemoteVehicles(renderDeltaSec);
+      const remoteStartMs = performance.now();
+      this.updateRemoteVehicles(renderDeltaSec, nowMs);
       this.remotePlayers.update(renderDeltaSec, nowMs, this.camera.position);
+      const remoteUpdateMs = performance.now() - remoteStartMs;
 
       const focusPos =
         this.player.inVehicle && this.player.activeVehicle
@@ -984,13 +1089,24 @@ export class GTAScene {
       );
       this.perfMonitor.setActiveChunks(this.world.chunkStreamer.getActiveChunkCount());
 
-      // 3. Throttled React HUD sync
-      if (this.gameMode === 'playing') {
+      // 3. Throttled React HUD sync (reduces idle React tree reconciliations on low-end devices)
+      if (this.gameMode === 'playing' && this.onStatsUpdate) {
         this.hudSyncAccum += renderDeltaSec;
-        const hudInterval =
-          this.resolvedTier === 'ultra_low' || this.resolvedTier === 'low' || this.isMobileDevice ? 0.12 : 0.08;
-        if (this.hudSyncAccum >= hudInterval && this.onStatsUpdate) {
+        const speedKmh = Math.round(this.player.stats.speedKmh);
+        const movedEnough =
+          Math.abs(this.player.playerPosition.x - this.lastHudPosX) > 0.35 ||
+          Math.abs(this.player.playerPosition.z - this.lastHudPosZ) > 0.35 ||
+          speedKmh !== this.lastHudSpeedKmh ||
+          this.player.stats.zoneName !== this.lastHudZone;
+        const baseInterval =
+          this.resolvedTier === 'ultra_low' || this.resolvedTier === 'low' || this.isMobileDevice ? 0.12 : 0.085;
+        const hudInterval = movedEnough ? baseInterval : 0.25;
+        if (this.hudSyncAccum >= hudInterval) {
           this.hudSyncAccum = 0;
+          this.lastHudSpeedKmh = speedKmh;
+          this.lastHudPosX = this.player.playerPosition.x;
+          this.lastHudPosZ = this.player.playerPosition.z;
+          this.lastHudZone = this.player.stats.zoneName;
           this.onStatsUpdate({ ...this.player.stats });
         }
       }
@@ -1010,7 +1126,13 @@ export class GTAScene {
       // 5. Frame-time-budget adaptive graphics & optional telemetry overlay callback
       const cpuWorkMs = performance.now() - cpuStartMs;
       if (!this.isSoftwareGl) {
-        const adapt = this.perfMonitor.recordFrame(renderDeltaMs, cpuWorkMs, this.graphicsSettings);
+        const adapt = this.perfMonitor.recordFrame(
+          renderDeltaMs,
+          cpuWorkMs,
+          this.graphicsSettings,
+          simWorkMs,
+          remoteUpdateMs
+        );
         if (adapt.changed && this.graphicsSettings.quality === 'auto') {
           this.resolvedTier = adapt.nextTier;
           const nextDpr = Math.min(window.devicePixelRatio || 1, adapt.nextDpr);

@@ -6,13 +6,18 @@
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import express from 'express';
 import { AuthContext, Server, ServerError, matchMaker } from '@colyseus/core';
 import { WebSocketTransport } from '@colyseus/ws-transport';
-import { OpenWorldRoom, setActiveRoomServerConfig } from './server/rooms/OpenWorldRoom';
+import {
+  getActiveRoomsDiagnostics,
+  OpenWorldRoom,
+  setActiveRoomServerConfig,
+} from './server/rooms/OpenWorldRoom';
 import { isOriginAllowed, loadServerConfig, logJson, ServerConfig } from './server/config';
 import { PROTOCOL_VERSION, WORLD_VERSION } from './src/shared/grid';
-import { sanitizeRoomCode } from './src/shared/protocol';
+import { sanitizeRoomCode, SIM_TICK_HZ } from './src/shared/protocol';
 
 const originalInvokeMethod = matchMaker.controller.invokeMethod.bind(matchMaker.controller);
 
@@ -35,6 +40,11 @@ export async function startVGrandServer(
 ): Promise<StartedVGrandServer> {
   const config: ServerConfig = { ...loadServerConfig(), ...overrides };
   setActiveRoomServerConfig(config);
+
+  const eventLoopMonitor = monitorEventLoopDelay({ resolution: 10 });
+  eventLoopMonitor.enable();
+  let lastCpuUsage = process.cpuUsage();
+  let lastCpuSampleMs = performance.now();
 
   // Enforce strict CORS & origin allowlist on Colyseus 0.18 native /matchmake/* routes
   matchMaker.controller.getCorsHeaders = (headers: Headers): Record<string, string> => {
@@ -143,6 +153,26 @@ export async function startVGrandServer(
           const rooms = await matchMaker.query({ name: 'open_world' });
           const activePlayers = rooms.reduce((sum, r) => sum + (r.clients || 0), 0);
           const mem = process.memoryUsage();
+          const roomDiag = getActiveRoomsDiagnostics();
+
+          const nowMs = performance.now();
+          const wallMs = Math.max(1, nowMs - lastCpuSampleMs);
+          const cpuDelta = process.cpuUsage(lastCpuUsage);
+          lastCpuUsage = process.cpuUsage();
+          lastCpuSampleMs = nowMs;
+          const cpuMs = (cpuDelta.user + cpuDelta.system) / 1000;
+          const cpuPercent = +Math.min(100, (cpuMs / wallMs) * 100).toFixed(1);
+
+          const eldP50 = Number.isFinite(eventLoopMonitor.percentile(50))
+            ? +(eventLoopMonitor.percentile(50) / 1e6).toFixed(2)
+            : 0;
+          const eldP95 = Number.isFinite(eventLoopMonitor.percentile(95))
+            ? +(eventLoopMonitor.percentile(95) / 1e6).toFixed(2)
+            : 0;
+          const eldMax = Number.isFinite(eventLoopMonitor.max)
+            ? +(eventLoopMonitor.max / 1e6).toFixed(2)
+            : 0;
+
           res.status(200).json({
             status: 'ok',
             service: 'vgrand-multiplayer',
@@ -155,7 +185,21 @@ export async function startVGrandServer(
             maxPlayersPerRoom: config.defaultMaxPlayersPerRoom,
             hardMaxPlayersPerRoom: config.hardMaxPlayersPerRoom,
             maxGlobalConnections: config.maxGlobalConnections,
+            simHz: SIM_TICK_HZ,
             patchHz: config.serverPatchHz,
+            cpuPercent,
+            eventLoopDelayMs: {
+              p50: eldP50,
+              p95: eldP95,
+              max: eldMax,
+            },
+            simTickMs: {
+              p50: roomDiag.tickP50Ms,
+              p95: roomDiag.tickP95Ms,
+            },
+            missedTicks: roomDiag.missedTicks,
+            messagesPerSec: roomDiag.messagesPerSec,
+            suppressedSchemaWrites: roomDiag.suppressedSchemaWrites,
             memoryMB: {
               rss: +(mem.rss / 1048576).toFixed(1),
               heapUsed: +(mem.heapUsed / 1048576).toFixed(1),
@@ -305,6 +349,7 @@ export async function startVGrandServer(
     config,
     port: boundPort,
     close: async () => {
+      eventLoopMonitor.disable();
       await gameServer.gracefullyShutdown(false);
     },
   };
