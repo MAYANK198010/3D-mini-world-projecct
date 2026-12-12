@@ -7,10 +7,27 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildGTAWorld, WorldProps, getWaveHeight } from './worldGenerator';
 import { PlayerController } from './playerController';
-import { PlayerStats, GameMode, ControlMode, GraphicsQuality } from '../types';
+import {
+  PlayerStats,
+  GameMode,
+  ControlMode,
+  GraphicsQuality,
+  GraphicsSettings,
+  PerformanceSnapshot,
+  ResolvedGraphicsTier,
+} from '../types';
 import { ParticleSystem } from './particles';
 import { gameAudio } from '../audio/soundEngine';
 import { detectDeviceEnvironment } from '../utils/deviceDetector';
+import {
+  loadSavedGraphicsSettings,
+  PerformanceMonitor,
+  REFERENCE_VIEWPOINTS,
+  saveGraphicsSettings,
+  TIER_CONFIGS,
+} from './perfMonitor';
+import { RemotePlayerManager } from './remotePlayerManager';
+import { SIM_FIXED_DT } from '../shared/protocol';
 
 interface AtmosphereKeyframe {
   t: number; // 0.0 (midnight) -> 0.25 (06:00 sunrise) -> 0.50 (12:00 noon) -> 0.75 (18:00 sunset) -> 1.0
@@ -193,16 +210,23 @@ export class GTAScene {
   private isSoftwareGl: boolean;
   private isMobileDevice: boolean;
   public controlMode: ControlMode = 'pc';
-  public graphicsQuality: GraphicsQuality = 'medium';
-  private adaptivePixelScale: number = 1.0;
-  private emaFrameDt: number = 0.016;
-  private slowFrameStreak: number = 0;
+  public graphicsQuality: GraphicsQuality = 'auto';
+  public graphicsSettings: GraphicsSettings;
+  private resolvedTier: ResolvedGraphicsTier = 'medium';
+  private perfMonitor: PerformanceMonitor;
   private renderFrameCounter: number = 0;
+  private simAccumulator: number = 0;
+  private lastRafTimeMs: number = 0;
+  private lastRenderedTimeMs: number = 0;
+  private perfEmitAccum: number = 0;
+  private isTabHidden: boolean = false;
+  private isContextLost: boolean = false;
 
   // Game Systems
   public world: WorldProps;
   public player: PlayerController;
   public particleSystem: ParticleSystem;
+  public remotePlayers: RemotePlayerManager;
   public gameMode: GameMode = 'title';
 
   // Atmospheric Lighting, Procedural Sky Dome & Starfield (Lean 3-Light Rig for Guaranteed 60 FPS)
@@ -238,12 +262,15 @@ export class GTAScene {
 
   // 0.0 = 00:00 Midnight, 0.25 = 06:00 Sunrise, 0.50 = 12:00 Noon, 0.75 = 18:00 Sunset
   private timeCycle: number = 0.42; // Crisp bright coastal morning (~10:05 AM)
+  private simElapsedSec: number = 0;
 
   // Title screen camera pan
   private titleCamAngle: number = 0;
 
-  // React callbacks (throttled to ~12 Hz so React never bottlenecks 60 FPS WebGL)
+  // React & Multiplayer hooks
   public onStatsUpdate?: (stats: PlayerStats) => void;
+  public onPerformanceUpdate?: (snapshot: PerformanceSnapshot) => void;
+  public onSimulationTick?: (dt: number) => void;
   private hudSyncAccum: number = 0;
 
   private frameId: number = 0;
@@ -264,19 +291,24 @@ export class GTAScene {
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
 
-    // Detect PC vs Mobile & Low-Configuration Hardware for automatic smooth framerate
+    // Load saved or capability-matched graphics settings (avoiding invasive fingerprinting)
     const initialEnv = detectDeviceEnvironment();
     this.isMobileDevice = initialEnv.detectedPlatform === 'mobile';
     this.controlMode = initialEnv.detectedPlatform;
-    const cpuCores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 4) : 4;
-    const devMem = typeof navigator !== 'undefined'
-      ? ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8)
-      : 8;
-    const isLowConfigDevice =
-      this.isSoftwareGl || initialEnv.isLowPowerMobile || cpuCores <= 4 || devMem <= 4;
-    this.graphicsQuality = isLowConfigDevice
-      ? 'low'
-      : (this.isMobileDevice || cpuCores <= 6 ? 'medium' : 'high');
+    this.graphicsSettings = loadSavedGraphicsSettings(initialEnv.isLowPowerMobile || this.isSoftwareGl);
+    this.graphicsQuality = this.graphicsSettings.quality;
+    this.resolvedTier =
+      this.graphicsSettings.quality === 'auto'
+        ? this.isSoftwareGl
+          ? 'ultra_low'
+          : initialEnv.isLowPowerMobile
+          ? 'low'
+          : 'medium'
+        : this.graphicsSettings.quality;
+    this.perfMonitor = new PerformanceMonitor(
+      this.resolvedTier,
+      Math.min(window.devicePixelRatio || 1, TIER_CONFIGS[this.resolvedTier].maxDpr)
+    );
 
     // 1. Renderer Setup (Adaptive pixel ratio & AA cap for smooth FPS on low-config, mobile & PC GPUs)
     this.renderer = new THREE.WebGLRenderer({
@@ -475,25 +507,49 @@ export class GTAScene {
     // 9. Instantiate Particle System
     this.particleSystem = new ParticleSystem(this.scene);
 
-    // 10. Instantiate Player Controller (attached to renderer canvas for PC Pointer Lock mouse look)
+    // 9B. Instantiate Multiplayer Remote Player Renderer
+    this.remotePlayers = new RemotePlayerManager(this.scene);
+
+    // 10. Instantiate Player Controller (using O(1) SpatialColliderGrid)
     this.player = new PlayerController(
       this.camera,
       this.world.colliders,
       this.world.walkableSurfaces,
       this.renderer.domElement,
-      this.world.raceTrack
+      this.world.raceTrack,
+      this.world.colliderGrid
     );
     this.player.particleSystem = this.particleSystem;
     this.player.setControlMode(this.controlMode);
     this.player.syncClockFromCycle(this.timeCycle);
     this.scene.add(this.player.characterGroup);
 
-    // Apply initial Graphics Quality Preset (pixel ratio, shadows, far plane)
-    this.setGraphicsQuality(this.graphicsQuality);
+    // Apply initial Graphics Settings (pixel ratio, shadows, far plane, particles, chunk streaming)
+    this.applyGraphicsSettings(this.graphicsSettings);
 
-    // 11. Event Listeners & Loop
+    // 11. Event Listeners: Resize, Background-Tab Throttling, WebGL Context Loss Recovery
     window.addEventListener('resize', this.onResize);
     window.addEventListener('orientationchange', this.onResize);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored, false);
+
+    // 12. Register Benchmark & Telemetry Inspection Harness (Phase 1.0)
+    window.__VGRAND_BENCH__ = {
+      getViewpoints: () => REFERENCE_VIEWPOINTS,
+      teleportToViewpoint: (id: string) => {
+        const vp = REFERENCE_VIEWPOINTS.find((v) => v.id === id);
+        if (!vp) return false;
+        this.player.teleport(vp.x, vp.z);
+        this.world.chunkStreamer.update(vp.x, vp.z, 0, 0, 0.033, this.getStreamerBudget());
+        return true;
+      },
+      getSnapshot: () => this.perfMonitor.getSnapshot(this.renderer, this.graphicsSettings.fpsCap),
+      setGraphicsQuality: (q: GraphicsQuality) => this.setGraphicsQuality(q),
+    };
+
+    this.lastRafTimeMs = performance.now();
+    this.lastRenderedTimeMs = this.lastRafTimeMs;
     this.startLoop();
   }
 
@@ -518,27 +574,61 @@ export class GTAScene {
     }
   }
 
-  private getTargetPixelRatio(quality: GraphicsQuality): number {
-    const dpr = Math.max(1, window.devicePixelRatio || 1);
-    if (this.isSoftwareGl) return 0.85;
-    if (quality === 'low') return Math.min(dpr, 0.9) * this.adaptivePixelScale;
-    if (quality === 'medium') return Math.min(dpr, 1.2) * this.adaptivePixelScale;
-    return Math.min(dpr, 1.5) * this.adaptivePixelScale;
+  private getStreamerBudget() {
+    const cfg = TIER_CONFIGS[this.resolvedTier];
+    const radius = Math.min(this.graphicsSettings.viewDistance * 0.78, cfg.chunkRadius);
+    return {
+      chunkRadius: Math.max(200, radius),
+      lod0Distance: cfg.lod0Distance,
+      lod1Distance: cfg.lod1Distance,
+      shadowsEnabled: !this.isSoftwareGl && this.graphicsSettings.shadowsEnabled && cfg.shadowsEnabled,
+    };
   }
 
-  public setGraphicsQuality(quality: GraphicsQuality) {
-    this.graphicsQuality = quality;
-    this.adaptivePixelScale = 1.0;
-    this.slowFrameStreak = 0;
+  public updateNetworkTelemetry(metrics: {
+    pingMs: number;
+    jitterMs: number;
+    serverTickHz: number;
+    rxKbps: number;
+    txKbps: number;
+    remotePlayers: number;
+  }) {
+    this.perfMonitor.updateNetworkMetrics(metrics);
+    // Network-bound adaptation: widen interpolation buffer without touching rendering or physics
+    const targetInterp = metrics.jitterMs > 35 || metrics.pingMs > 150 ? 155 : 100;
+    this.remotePlayers.setInterpolationDelayMs(targetInterp);
+  }
 
-    this.renderer.setPixelRatio(Math.max(0.65, this.getTargetPixelRatio(quality)));
+  public applyGraphicsSettings(next: GraphicsSettings) {
+    this.graphicsSettings = { ...next };
+    this.graphicsQuality = next.quality;
+    saveGraphicsSettings(this.graphicsSettings);
 
-    const enableShadows = !this.isSoftwareGl && quality !== 'low';
+    if (next.quality !== 'auto') {
+      this.resolvedTier = next.quality;
+    }
+
+    const cfg = TIER_CONFIGS[this.resolvedTier];
+    const nativeDpr = Math.max(1, window.devicePixelRatio || 1);
+    const targetDpr = this.isSoftwareGl
+      ? 0.75
+      : next.quality === 'auto'
+      ? Math.min(nativeDpr, this.perfMonitor.getCurrentDpr())
+      : Math.min(nativeDpr, next.resolutionScale);
+
+    const clampedDpr = Math.max(0.5, Math.min(1.5, targetDpr));
+    this.perfMonitor.setResolvedTier(this.resolvedTier, clampedDpr);
+    this.renderer.setPixelRatio(clampedDpr);
+    this.particleSystem.setPixelRatio(clampedDpr);
+    this.particleSystem.setBudgetScale(cfg.particleBudgetScale);
+
+    const enableShadows = !this.isSoftwareGl && next.shadowsEnabled && cfg.shadowsEnabled;
     this.renderer.shadowMap.enabled = enableShadows;
     this.sunLight.castShadow = enableShadows;
+    this.world.chunkStreamer.setShadowsEnabled(enableShadows);
     if (enableShadows) {
-      const shadowSize = quality === 'high' ? 1024 : 512;
-      const shadowSpan = quality === 'high' ? 55 : 38;
+      const shadowSize = cfg.shadowMapSize;
+      const shadowSpan = this.resolvedTier === 'high' ? 55 : 38;
       if (this.sunLight.shadow.mapSize.width !== shadowSize) {
         this.sunLight.shadow.mapSize.width = shadowSize;
         this.sunLight.shadow.mapSize.height = shadowSize;
@@ -549,20 +639,32 @@ export class GTAScene {
       this.sunLight.shadow.camera.right = shadowSpan;
       this.sunLight.shadow.camera.top = shadowSpan;
       this.sunLight.shadow.camera.bottom = -shadowSpan;
-      this.sunLight.shadow.camera.far = quality === 'high' ? 280 : 210;
+      this.sunLight.shadow.camera.far = this.resolvedTier === 'high' ? 280 : 210;
       this.sunLight.shadow.camera.updateProjectionMatrix();
     }
     this.renderer.shadowMap.needsUpdate = true;
 
-    const targetFar = quality === 'low' ? 880 : quality === 'medium' ? 1050 : 1250;
+    const targetFar = Math.max(280, Math.min(1250, next.viewDistance + 240));
     if (this.camera.far !== targetFar) {
       this.camera.far = targetFar;
       this.camera.updateProjectionMatrix();
     }
   }
 
+  public setGraphicsQuality(quality: GraphicsQuality) {
+    const tier: ResolvedGraphicsTier = quality === 'auto' ? this.resolvedTier : quality;
+    const cfg = TIER_CONFIGS[tier];
+    this.applyGraphicsSettings({
+      ...this.graphicsSettings,
+      quality,
+      resolutionScale: cfg.maxDpr,
+      shadowsEnabled: cfg.shadowsEnabled,
+      viewDistance: cfg.viewDistance,
+    });
+  }
+
   public cycleGraphicsQuality(): GraphicsQuality {
-    const order: GraphicsQuality[] = ['low', 'medium', 'high'];
+    const order: GraphicsQuality[] = ['auto', 'ultra_low', 'low', 'medium', 'high'];
     const next = order[(order.indexOf(this.graphicsQuality) + 1) % order.length];
     this.setGraphicsQuality(next);
     return next;
@@ -633,64 +735,166 @@ export class GTAScene {
     this.frameId = window.setTimeout(poll, 5);
   }
 
+  private onVisibilityChange = () => {
+    this.isTabHidden = document.hidden;
+    if (this.isTabHidden) {
+      this.player.clearVirtualInputs();
+      gameAudio.stopVehicleEngine();
+    } else {
+      this.lastRafTimeMs = performance.now();
+      this.lastRenderedTimeMs = this.lastRafTimeMs;
+      this.simAccumulator = 0;
+    }
+  };
+
+  private onContextLost = (e: Event) => {
+    e.preventDefault();
+    this.isContextLost = true;
+    this.player.clearVirtualInputs();
+  };
+
+  private onContextRestored = () => {
+    this.isContextLost = false;
+    this.applyGraphicsSettings(this.graphicsSettings);
+    this.lastRafTimeMs = performance.now();
+    this.lastRenderedTimeMs = this.lastRafTimeMs;
+  };
+
   private startLoop() {
     const tick = () => {
       if (this.isDisposed) return;
 
-      const rawDt = this.clock.getDelta();
-      // Cap delta time to prevent physics jumps on backgrounding or lag spikes
-      const delta = Math.min(rawDt, 0.05);
-      this.renderFrameCounter++;
+      const nowMs = performance.now();
+      const wallDeltaMs = Math.max(0.5, nowMs - this.lastRafTimeMs);
+      this.lastRafTimeMs = nowMs;
 
-      // Gentle Adaptive FPS Governor: automatically scales internal resolution slightly if a low-spec GPU drops below ~27 FPS
-      if (!this.isSoftwareGl && rawDt > 0.001 && rawDt < 0.25) {
-        this.emaFrameDt = this.emaFrameDt * 0.94 + rawDt * 0.06;
-        if (this.emaFrameDt > 0.037) {
-          this.slowFrameStreak++;
-          if (this.slowFrameStreak > 110 && this.adaptivePixelScale > 0.7) {
-            this.adaptivePixelScale = Math.max(0.7, this.adaptivePixelScale - 0.12);
-            this.renderer.setPixelRatio(Math.max(0.65, this.getTargetPixelRatio(this.graphicsQuality)));
-            this.slowFrameStreak = 0;
-          }
-        } else {
-          this.slowFrameStreak = Math.max(0, this.slowFrameStreak - 2);
+      // Background-tab throttling & WebGL context-loss pause (zero wasted GPU/CPU when hidden)
+      if (this.isTabHidden || this.isContextLost) {
+        this.frameId = window.setTimeout(tick, 250);
+        return;
+      }
+
+      // Configurable FPS limiter decoupled cleanly from 30 Hz fixed simulation
+      const fpsCap = this.graphicsSettings.fpsCap;
+      if (fpsCap > 0 && !this.isSoftwareGl) {
+        const minRenderIntervalMs = 1000 / fpsCap - 0.8;
+        if (nowMs - this.lastRenderedTimeMs < minRenderIntervalMs) {
+          this.frameId = requestAnimationFrame(tick);
+          return;
         }
       }
 
-      if (this.gameMode === 'playing') {
-        this.player.update(delta, this.world.vehicles, this.world.doors);
+      const renderDeltaMs = Math.min(100, Math.max(1, nowMs - this.lastRenderedTimeMs));
+      const renderDeltaSec = renderDeltaMs / 1000;
+      this.lastRenderedTimeMs = nowMs;
+      const cpuStartMs = performance.now();
+      this.renderFrameCounter++;
 
-        // Throttle React HUD/Minimap updates (slightly lighter on mobile/low-config for locked smooth FPS)
-        this.hudSyncAccum += delta;
-        const hudInterval = this.graphicsQuality === 'low' || this.isMobileDevice ? 0.12 : 0.08;
+      // 1. Independent Fixed-Timestep Simulation Loop (30 Hz base, spiral-of-death clamped)
+      this.simAccumulator = Math.min(SIM_FIXED_DT * 3, this.simAccumulator + Math.min(0.1, wallDeltaMs / 1000));
+      let simSteps = 0;
+      while (this.simAccumulator >= SIM_FIXED_DT && simSteps < 3) {
+        this.simAccumulator -= SIM_FIXED_DT;
+        this.simElapsedSec += SIM_FIXED_DT;
+        simSteps++;
+
+        if (this.gameMode === 'playing') {
+          this.player.update(SIM_FIXED_DT, this.world.vehicles, this.world.doors);
+          this.onSimulationTick?.(SIM_FIXED_DT);
+        } else if (this.gameMode === 'title' || this.gameMode === 'lobby') {
+          this.player.updateIdleAvatar(SIM_FIXED_DT);
+          this.titleCamAngle += SIM_FIXED_DT * 0.14;
+          const camX = 14 + Math.cos(this.titleCamAngle) * 32;
+          const camZ = 66 + Math.sin(this.titleCamAngle) * 32;
+          this.camera.position.set(camX, 13, camZ);
+          this.camera.lookAt(14, 3.5, 62);
+        }
+
+        // Update ocean waves, fish, NPCs & particles at deterministic fixed timestep
+        this.world.updateWaves?.(this.simElapsedSec, SIM_FIXED_DT);
+        if (this.resolvedTier !== 'ultra_low' || (this.renderFrameCounter & 1) === 0) {
+          this.world.updateFish?.(
+            this.simElapsedSec,
+            this.resolvedTier === 'ultra_low' ? SIM_FIXED_DT * 2 : SIM_FIXED_DT
+          );
+        }
+        this.world.updateNPCs?.(
+          this.simElapsedSec,
+          SIM_FIXED_DT,
+          this.player.playerPosition,
+          this.resolvedTier
+        );
+        this.particleSystem.update(SIM_FIXED_DT);
+      }
+
+      // 2. Render-rate remote multiplayer peer interpolation & velocity-aware world chunk streaming
+      this.remotePlayers.update(renderDeltaSec, nowMs);
+
+      const focusPos =
+        this.player.inVehicle && this.player.activeVehicle
+          ? this.player.activeVehicle.position
+          : this.player.playerPosition;
+      const focusVel =
+        this.player.inVehicle && this.player.activeVehicle
+          ? this.player.activeVehicle.velocity
+          : this.player.playerVelocity;
+      this.world.chunkStreamer.update(
+        focusPos.x,
+        focusPos.z,
+        focusVel.x,
+        focusVel.z,
+        renderDeltaSec,
+        this.getStreamerBudget()
+      );
+      this.perfMonitor.setActiveChunks(this.world.chunkStreamer.getActiveChunkCount());
+
+      // 3. Throttled React HUD sync
+      if (this.gameMode === 'playing') {
+        this.hudSyncAccum += renderDeltaSec;
+        const hudInterval =
+          this.resolvedTier === 'ultra_low' || this.resolvedTier === 'low' || this.isMobileDevice ? 0.12 : 0.08;
         if (this.hudSyncAccum >= hudInterval && this.onStatsUpdate) {
           this.hudSyncAccum = 0;
           this.onStatsUpdate({ ...this.player.stats });
         }
-      } else if (this.gameMode === 'title') {
-        // Atmospheric live-world cinematic camera pan over Safehouse, BMW M5 & Ocean
-        this.player.updateIdleAvatar(delta);
-        this.titleCamAngle += delta * 0.14;
-        const camX = 14 + Math.cos(this.titleCamAngle) * 32;
-        const camZ = 66 + Math.sin(this.titleCamAngle) * 32;
-        this.camera.position.set(camX, 13, camZ);
-        this.camera.lookAt(14, 3.5, 62);
       }
 
-      // Update dynamic GPU ocean waves, swimming fish & living world 3D characters (LOD-throttled on low-config devices)
-      const elapsedTime = this.clock.getElapsedTime();
-      this.world.updateWaves?.(elapsedTime, delta);
-      if (this.graphicsQuality !== 'low' || (this.renderFrameCounter & 1) === 0) {
-        this.world.updateFish?.(elapsedTime, this.graphicsQuality === 'low' ? delta * 2 : delta);
+      // 4. Atmosphere, shadow update throttling on lower tiers & WebGL render
+      this.updateAtmosphere(renderDeltaSec, this.simElapsedSec);
+      const shadowEveryN = TIER_CONFIGS[this.resolvedTier].shadowUpdateIntervalFrames;
+      if (this.renderer.shadowMap.enabled) {
+        this.renderer.shadowMap.autoUpdate = shadowEveryN <= 1;
+        if (shadowEveryN > 1 && this.renderFrameCounter % shadowEveryN === 0) {
+          this.renderer.shadowMap.needsUpdate = true;
+        }
       }
-      this.world.updateNPCs?.(elapsedTime, delta, this.player.playerPosition, this.graphicsQuality);
 
-      // Update realistic diurnal sky, stars, fog, sea reflections & vehicle headlight
-      this.updateAtmosphere(delta, elapsedTime);
-      this.particleSystem.update(delta);
-
-      // Render Scene smoothly
       this.renderer.render(this.scene, this.camera);
+
+      // 5. Frame-time-budget adaptive graphics & optional telemetry overlay callback
+      const cpuWorkMs = performance.now() - cpuStartMs;
+      if (!this.isSoftwareGl) {
+        const adapt = this.perfMonitor.recordFrame(renderDeltaMs, cpuWorkMs, this.graphicsSettings);
+        if (adapt.changed && this.graphicsSettings.quality === 'auto') {
+          this.resolvedTier = adapt.nextTier;
+          const nextDpr = Math.min(window.devicePixelRatio || 1, adapt.nextDpr);
+          this.renderer.setPixelRatio(nextDpr);
+          this.particleSystem.setPixelRatio(nextDpr);
+          const cfg = TIER_CONFIGS[this.resolvedTier];
+          this.particleSystem.setBudgetScale(cfg.particleBudgetScale);
+          const enableShadows = this.graphicsSettings.shadowsEnabled && cfg.shadowsEnabled;
+          this.renderer.shadowMap.enabled = enableShadows;
+          this.sunLight.castShadow = enableShadows;
+          this.world.chunkStreamer.setShadowsEnabled(enableShadows);
+        }
+      }
+
+      this.perfEmitAccum += renderDeltaSec;
+      if (this.perfEmitAccum >= 0.5 && this.onPerformanceUpdate) {
+        this.perfEmitAccum = 0;
+        this.onPerformanceUpdate(this.perfMonitor.getSnapshot(this.renderer, this.graphicsSettings.fpsCap));
+      }
+
       if (this.isSoftwareGl) {
         this.afterDraw(tick);
       } else {
@@ -860,10 +1064,29 @@ export class GTAScene {
     gameAudio.stopAll();
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('orientationchange', this.onResize);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestored);
+    if (window.__VGRAND_BENCH__) {
+      delete window.__VGRAND_BENCH__;
+    }
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+
+    // Complete GPU resource disposal (Phase 1.2)
+    this.world.disposeWorld();
+    this.remotePlayers.dispose();
     this.particleSystem.dispose();
     this.player.dispose();
+    this.skyDome.geometry.dispose();
+    (this.skyDome.material as THREE.Material).dispose();
+    this.starField.geometry.dispose();
+    this.starMat.dispose();
+    this.sunLight.shadow.map?.dispose();
+    if (this.scene.environment) {
+      this.scene.environment.dispose();
+      this.scene.environment = null;
+    }
     this.renderer.dispose();
   }
 }

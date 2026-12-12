@@ -3,11 +3,71 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type GameMode = 'title' | 'playing' | 'map' | 'paused';
+export type GameMode = 'title' | 'lobby' | 'playing' | 'map' | 'paused';
 
 export type ControlMode = 'pc' | 'mobile';
 
-export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GraphicsQuality = 'ultra_low' | 'low' | 'medium' | 'high' | 'auto';
+export type ResolvedGraphicsTier = 'ultra_low' | 'low' | 'medium' | 'high';
+export type FpsCap = 30 | 45 | 60 | 0; // 0 = uncapped
+export type BottleneckKind = 'balanced' | 'cpu' | 'gpu' | 'network';
+
+export interface GraphicsSettings {
+  quality: GraphicsQuality;
+  fpsCap: FpsCap;
+  resolutionScale: number; // 0.5 to 1.25 (auto overrides when quality === 'auto')
+  shadowsEnabled: boolean;
+  viewDistance: number; // 240 to 900 meters
+  showPerfOverlay: boolean;
+}
+
+export interface PerformanceSnapshot {
+  fps: number;
+  frameTimeMs: number;
+  p95FrameTimeMs: number;
+  cpuTimeMs: number;
+  gpuWaitMs: number;
+  targetFrameMs: number;
+  bottleneck: BottleneckKind;
+  resolvedTier: ResolvedGraphicsTier;
+  dpr: number;
+  drawCalls: number;
+  triangles: number;
+  geometries: number;
+  textures: number;
+  heapUsedMB: number | null;
+  activeChunks: number;
+  downloadedMB: number;
+  // Network telemetry (0 / null in single-player)
+  pingMs: number;
+  jitterMs: number;
+  serverTickHz: number;
+  rxKbps: number;
+  txKbps: number;
+  remotePlayers: number;
+}
+
+export type SessionMode = 'singleplayer' | 'multiplayer';
+export type ConnectionStatus = 'offline' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+
+export interface RoomListing {
+  roomId: string;
+  name: string;
+  roomCode?: string;
+  isPrivate: boolean;
+  players: number;
+  maxPlayers: number;
+  hostName: string;
+}
+
+export interface LobbyPlayerInfo {
+  sessionId: string;
+  name: string;
+  skin: CharacterSkinId;
+  isHost: boolean;
+  pingMs: number;
+  isLocal?: boolean;
+}
 
 export type CharacterSkinId = 'luffy' | 'luffy_wano' | 'maxim' | 'soldier' | 'classic';
 

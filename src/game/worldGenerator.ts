@@ -18,6 +18,16 @@ import {
   buildEnterableResidentialDistrict,
   buildUpgradedStreetStructures,
 } from './worldUpgrades';
+import {
+  getWaveHeight,
+  getDistanceOutsideCoast,
+  getTerrainElevation,
+} from '../shared/terrainMath';
+import { SpatialColliderGrid } from '../shared/spatialGrid';
+import { AssetRegistry, partitionAndBatchStaticWorld } from './assetRegistry';
+import { WorldChunkStreamer } from './chunkStreamer';
+
+export { getWaveHeight, getDistanceOutsideCoast, getTerrainElevation };
 
 export interface InteractiveDoor {
   id: string;
@@ -47,13 +57,18 @@ export interface WalkableSurface {
 }
 
 export interface WorldProps {
+  worldGroup: THREE.Group;
   buildings: THREE.Mesh[];
   roads: THREE.Mesh[];
   vehicles: DriveableVehicle[];
   colliders: THREE.Box3[];
+  colliderGrid: SpatialColliderGrid<THREE.Box3>;
   blips: MapBlip[];
   doors: InteractiveDoor[];
   walkableSurfaces: WalkableSurface[];
+  chunkStreamer: WorldChunkStreamer;
+  assetRegistry: AssetRegistry;
+  disposeWorld: () => void;
   updateWaves?: (time: number, delta: number) => void;
   updateFish?: (time: number, delta: number) => void;
   updateNPCs?: (time: number, delta: number, playerPos: THREE.Vector3, quality?: GraphicsQuality) => void;
@@ -337,139 +352,9 @@ export const INFRASTRUCTURE_BUILDING_THEMES: InfrastructureBuildingTheme[] = [
   }
 ];
 
-// Multi-Harmonic 3D Realistic Ocean Wave Swell Generator
-export function getWaveHeight(x: number, z: number, time: number): number {
-  const w1 = Math.sin(x * 0.042 + time * 1.7) * Math.cos(z * 0.035 + time * 1.3) * 0.35;
-  const w2 = Math.sin(x * 0.085 - z * 0.065 + time * 2.4) * 0.16;
-  const w3 = Math.cos((x + z) * 0.11 - time * 3.1) * 0.08;
-  return w1 + w2 + w3;
-}
-
-// Shared Coastline Distance Function for City Island + Extended Eastern Parkland & 100km Racing Valley
-// Coastline: West ocean/marina coast stays at x = -68; opposite East side extends to x = 6600 (z: -2800..2800)
-export function getDistanceOutsideCoast(x: number, z: number): number {
-  // Rect 1: Original City, Safehouse & Marina Coastal Zone (x: -68..160, z: -190..200)
-  const dx1 = Math.max(0, -68 - x, x - 160);
-  const dz1 = Math.max(0, -190 - z, z - 200);
-  const d1 = Math.max(dx1, dz1);
-
-  // Rect 2: Extended Eastern Parkland & 100+ KM Racing Valley (x: 150..6600, z: -2800..2800)
-  const dx2 = Math.max(0, 150 - x, x - 6600);
-  const dz2 = Math.max(0, -2800 - z, z - 2800);
-  const d2 = Math.max(dx2, dz2);
-
-  return Math.min(d1, d2);
-}
-
-// Topographical Island Elevation Generator (City Coast + Mountain + Extended Eastern 100km Racing Valley)
-export function getTerrainElevation(x: number, z: number): number {
-  const distOutsideCoast = getDistanceOutsideCoast(x, z);
-
-  // If outside island perimeter: Submerged seabed in the Endless Sea
-  if (distOutsideCoast > 0) {
-    if (distOutsideCoast < 16) {
-      // Sandy surf beach gently sloping down from 0.2m into the water
-      const t = distOutsideCoast / 16;
-      return 0.2 * (1.0 - t) - t * 0.9;
-    }
-    // Submerged deep oceanic shelf (down to -11.5m depth under waves for spacious underwater diving & marine exploration)
-    return -0.9 - Math.min(10.6, (distOutsideCoast - 16) * 0.14);
-  }
-
-  // Inside the Island Landmass:
-  // 1. Downtown City Center Grid & Street Blocks (Flat 0.2m elevation)
-  if (x >= -70 && x <= 56 && z >= -115 && z <= 48) {
-    return 0.2;
-  }
-
-  // 1B. Flat East Highway Corridor & 100km Track Start/Finish Paddock (x: 56..305, z: -45..50)
-  if (x > 56 && x <= 305 && z >= -45 && z <= 50) {
-    // Smooth blend from city elevation (0.2m) to racing paddock (0.4m)
-    const t = Math.min(1, (x - 56) / 60);
-    return 0.2 + t * 0.2;
-  }
-
-  // 2. Safehouse Estate Plateau (x: -20 to 38, z: 52 to 102) - Level 3.2m elevation
-  if (x >= -20 && x <= 38 && z >= 52 && z <= 102) {
-    return 3.2;
-  }
-
-  // Smooth Driveway Ramp connecting Street 4 (z: 38, y: 0.2) to Safehouse Motor Court (z: 52, y: 3.2)
-  if (x >= 6 && x <= 30 && z > 38 && z < 52) {
-    const t = (z - 38) / 14;
-    return 0.2 + t * 3.0;
-  }
-
-  // 3. Mount Chiliad / Scenic Mountain Peak (x: 35..175, z: -135..35) — smooth drivable climb & descent!
-  if (x > 35 && x < 175 && z > -135 && z < 35) {
-    const distFromPeak = Math.hypot(x - 95, z - (-55));
-    if (distFromPeak < 78) {
-      // Smooth cosine dome mountain peak (~27m summit) ideal for car & human mountain climbing
-      const u = 1.0 - distFromPeak / 78;
-      const dome = Math.sin(u * Math.PI * 0.5);
-      return 0.2 + dome * dome * 26.8;
-    }
-  }
-
-  // 4. Extended Eastern Parkland & 100+ KM Grand Racing Valley (x > 160)
-  if (x > 160) {
-    // Smooth gently rolling motorsport parkland hills & alpine crests (0.4m to ~14m)
-    // Taper gently to 0.4m near paddock (x < 320) and near outer coastline edges
-    const paddockFade = Math.min(1, Math.max(0, (x - 280) / 240));
-    const edgeDist = Math.min(6600 - x, 2800 - Math.abs(z));
-    const coastFade = Math.min(1, Math.max(0, edgeDist / 160));
-    const rollingHills =
-      (Math.sin(x * 0.0022) * Math.cos(z * 0.0026) * 0.5 + 0.5) * 11.5 +
-      (Math.sin(x * 0.0055 + z * 0.0045) * 0.5 + 0.5) * 4.2;
-    return 0.4 + rollingHills * paddockFade * coastFade;
-  }
-
-  // 5. Wano Coastal Dojo Sanctuary Plateau (x: 82, z: 122) — Graded 4.2m scenic highland terrace
-  const distWano = Math.hypot(x - 82, z - 122);
-  if (distWano < 30) {
-    const baseElev = 3.2 + Math.max(0, z - 110) * 0.02;
-    if (distWano < 21) return 4.2;
-    const t = (distWano - 21) / 9;
-    const smooth = t * t * (3 - 2 * t);
-    return 4.2 * (1 - smooth) + baseElev * smooth;
-  }
-
-  // 5B. Mount Chiliad Tactical Airbase & Off-Road ATV Park Plateau (x: 118, z: -136) — Graded 3.6m apron
-  const distAirbase = Math.hypot(x - 118, z - (-136));
-  if (distAirbase < 38) {
-    const baseElev = 1.6;
-    if (distAirbase < 27) return 3.6;
-    const t = (distAirbase - 27) / 11;
-    const smooth = t * t * (3 - 2 * t);
-    return 3.6 * (1 - smooth) + baseElev * smooth;
-  }
-
-  // 5C. Safehouse Hill Slopes
-  if (z > 50 && z <= 110 && x > -25 && x <= 160) {
-    return 3.2;
-  }
-
-  // 6. Northern Park Valley (z < -100 to -190, x <= 160)
-  if (z < -100) {
-    const depth = Math.abs(z + 100);
-    const coastProximity = Math.max(0, 1.0 - (Math.abs(z) - 100) / 90);
-    return 0.2 + (depth * 0.03 + Math.sin(x * 0.03) * 1.4 + Math.cos(z * 0.03) * 1.2) * coastProximity;
-  }
-
-  // 7. Southern Park Highlands (z > 110 to 200, x <= 160)
-  if (z > 110) {
-    const depth = z - 110;
-    const coastProximity = Math.max(0, 1.0 - (z - 110) / 90);
-    return 3.2 + (depth * 0.025 + Math.sin(x * 0.03) * 1.4 + Math.cos(z * 0.035) * 1.2) * coastProximity;
-  }
-
-  // 8. Smooth Transition Foothills connecting City East Edge to Extended Parkland (x: 35..160)
-  if (x > 35) {
-    return 0.2 + Math.max(0, Math.sin(x * 0.025) * Math.cos(z * 0.025)) * 1.2;
-  }
-
-  return 0.2;
-}
+// Terrain elevation, ocean wave swell, and coastline math are imported and re-exported
+// from ../shared/terrainMath.ts so single-player, client prediction, and the headless
+// Colyseus server share identical deterministic world math.
 
 export function buildGTAWorld(scene: THREE.Scene): WorldProps {
   const worldGroup = new THREE.Group();
@@ -3880,7 +3765,10 @@ function buildEnterableInfrastructureBuilding(
   const npcWorkSystem = buildNPCWorkSystem(worldGroup, colliders, getTerrainElevation);
   const updateNPCs = npcWorkSystem.update;
 
-  // 12C. Freeze static world geometry matrices (massive CPU savings on low-configuration devices!)
+  // 12C. Build 32m Spatial Hash Grid for O(1) static AABB collision queries
+  const colliderGrid = new SpatialColliderGrid<THREE.Box3>(colliders);
+
+  // 12D. Identify dynamic roots excluded from static chunk batching & matrix freezing
   const dynamicRoots = new Set<THREE.Object3D>([waveWaterMesh]);
   vehicles.forEach((v) => dynamicRoots.add(v.group));
   doors.forEach((d) => {
@@ -3889,16 +3777,28 @@ function buildEnterableInfrastructureBuilding(
   });
   worldGroup.children.forEach((child) => {
     if (
-      dynamicRoots.has(child) ||
       child.name.startsWith('WorkNPC_') ||
       child.name.startsWith('Fish') ||
-      child.name.startsWith('OceanFish') ||
-      child.name.includes('Safehouse') ||
-      child.name.startsWith('InfraBuilding_') ||
-      child.name.startsWith('EnterableHouse_')
+      child.name.startsWith('OceanFish')
     ) {
-      return;
+      dynamicRoots.add(child);
     }
+  });
+
+  // 12E. Deduplicate materials, batch static geometry per 160m x 160m chunk, and initialize real chunk streamer
+  const assetRegistry = new AssetRegistry();
+  const { chunks } = partitionAndBatchStaticWorld(worldGroup, assetRegistry, dynamicRoots);
+  const chunkStreamer = new WorldChunkStreamer(scene, chunks);
+  chunkStreamer.warmSpawnArea(0, 18, {
+    chunkRadius: 340,
+    lod0Distance: 150,
+    lod1Distance: 340,
+    shadowsEnabled: true,
+  });
+
+  // Freeze remaining static matrices in worldGroup (terrain, race track, instanced foliage)
+  worldGroup.children.forEach((child) => {
+    if (dynamicRoots.has(child)) return;
     child.traverse((obj) => {
       if (dynamicRoots.has(obj)) return;
       obj.updateMatrix();
@@ -3906,19 +3806,57 @@ function buildEnterableInfrastructureBuilding(
     });
   });
 
+  // 12F. Complete deterministic world disposal (geometries, materials, textures, streamed chunks)
+  const disposeWorld = () => {
+    chunkStreamer.disposeAll();
+    const disposedGeos = new Set<string>();
+    const disposedMats = new Set<string>();
+    const disposedTex = new Set<string>();
+    worldGroup.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.isMesh && m.geometry && !disposedGeos.has(m.geometry.uuid)) {
+        disposedGeos.add(m.geometry.uuid);
+        m.geometry.dispose();
+      }
+      if (m.isMesh && m.material) {
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of mats) {
+          if (!mat || disposedMats.has(mat.uuid)) continue;
+          disposedMats.add(mat.uuid);
+          const anyMat = mat as unknown as Record<string, unknown>;
+          for (const slot of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'alphaMap']) {
+            const tex = anyMat[slot] as THREE.Texture | undefined;
+            if (tex && tex.isTexture && !disposedTex.has(tex.uuid)) {
+              disposedTex.add(tex.uuid);
+              tex.dispose();
+            }
+          }
+          mat.dispose();
+        }
+      }
+    });
+    assetRegistry.disposeAll();
+    scene.remove(worldGroup);
+  };
+
   return {
+    worldGroup,
     buildings,
     roads,
     vehicles,
     colliders,
+    colliderGrid,
     blips,
     doors,
     walkableSurfaces,
+    chunkStreamer,
+    assetRegistry,
+    disposeWorld,
     updateWaves,
     updateFish,
     updateNPCs,
     updateSeaAtmosphere,
-    raceTrack
+    raceTrack,
   };
 }
 

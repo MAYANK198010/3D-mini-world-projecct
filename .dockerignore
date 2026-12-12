@@ -1,0 +1,13 @@
+node_modules
+dist
+dist-server
+public
+.git
+.github
+tests
+scripts/*
+!scripts/start-server.mjs
+*.log
+.env
+.env.*
+!.env.example

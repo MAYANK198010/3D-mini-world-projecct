@@ -1,0 +1,46 @@
+# Render Blueprint for VGrand Multiplayer Backend (Free Tier: 0.1 CPU, 512 MB RAM, Singapore)
+# Docs: https://render.com/docs/blueprint-spec
+# Frontend remains hosted separately on GitHub Pages at https://vgrand.uiapp.in
+
+services:
+  - type: web
+    name: vgrand-multiplayer
+    runtime: node
+    region: singapore
+    plan: free
+    branch: main
+    autoDeploy: true
+    # --include=dev ensures esbuild is installed even when NODE_ENV=production is present
+    buildCommand: npm ci --include=dev && npm run build:server
+    startCommand: npm run start:server
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: DISABLE_VITE_MIDDLEWARE
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        value: https://vgrand.uiapp.in
+      # Initial Render Free capacity envelope (0.1 CPU / 512 MB RAM)
+      - key: MAX_GLOBAL_CONNECTIONS
+        value: "8"
+      - key: MAX_ROOMS
+        value: "2"
+      - key: DEFAULT_ROOM_MAX_PLAYERS
+        value: "4"
+      - key: HARD_ROOM_MAX_PLAYERS
+        value: "4"
+      - key: MAX_WS_BUFFERED_BYTES
+        value: "32768"
+      - key: EMPTY_ROOM_GRACE_SEC
+        value: "15"
+      - key: RECONNECT_GRACE_SEC
+        value: "15"
+      - key: SERVER_PATCH_HZ
+        value: "12"
+      - key: WS_PING_INTERVAL_MS
+        value: "15000"
+      - key: WS_PING_MAX_RETRIES
+        value: "3"

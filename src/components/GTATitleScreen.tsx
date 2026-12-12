@@ -4,7 +4,7 @@
  */
 
 import React, { useEffect } from 'react';
-import { Play, Monitor, Smartphone, User } from 'lucide-react';
+import { Play, Monitor, Smartphone, User, Users, Zap, SlidersHorizontal } from 'lucide-react';
 import { InstallGameButton } from './InstallGameButton';
 import { gameAudio } from '../audio/soundEngine';
 import { ControlMode, CharacterSkinId } from '../types';
@@ -12,6 +12,9 @@ import { CHARACTER_ROSTER } from '../game/characterAssets';
 
 interface GTATitleScreenProps {
   onStartGame: () => void;
+  onOpenMultiplayer: (tab?: 'browse' | 'create' | 'join') => void;
+  onQuickJoinMultiplayer: () => void;
+  onOpenSettings: () => void;
   controlMode: ControlMode;
   detectedPlatform: ControlMode;
   onChangeControlMode: (mode: ControlMode) => void;
@@ -21,6 +24,9 @@ interface GTATitleScreenProps {
 
 export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
   onStartGame,
+  onOpenMultiplayer,
+  onQuickJoinMultiplayer,
+  onOpenSettings,
   controlMode,
   detectedPlatform,
   onChangeControlMode,
@@ -60,13 +66,13 @@ export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
               GRAND SUB-CONTINENT
             </span>
             <span className="text-[10px] font-bold tracking-[0.18em] text-emerald-400 uppercase">
-              OPEN WORLD 3D · 100KM RACING CIRCUIT
+              OPEN WORLD 3D · ONLINE &amp; OFFLINE
             </span>
           </div>
         </div>
 
-        {/* Auto-Detected Platform Check & Segmented Control Switcher */}
-        <div className="flex items-center gap-3">
+        {/* Auto-Detected Platform Check, Settings & Segmented Control Switcher */}
+        <div className="flex items-center gap-2.5">
           <span className="hidden md:inline text-xs text-slate-400">
             Detected: <strong className="text-slate-200">{detectedPlatform === 'mobile' ? 'Mobile Touch' : 'PC'}</strong>
           </span>
@@ -101,6 +107,16 @@ export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
               <span>Mobile Touch</span>
             </button>
           </div>
+
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="px-3 py-2 rounded-lg bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-xs font-bold text-slate-200 flex items-center gap-1.5 shadow-lg transition-colors cursor-pointer"
+            title="Graphics, FPS Cap & Performance Settings"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5 text-sky-400" />
+            <span className="hidden sm:inline">Settings</span>
+          </button>
         </div>
       </div>
 
@@ -118,7 +134,7 @@ export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
         </h1>
 
         <p className="text-xs sm:text-sm text-slate-300 leading-relaxed max-w-md drop-shadow">
-          Ride the Yamaha Raptor 700R ATV, BMW M5, and Ninja S2R across the 116 km circuit, explore the Wano Coastal Dojo, or pilot the Kamov Ka-60 helicopter and superyacht.
+          Ride the Yamaha Raptor 700R ATV, BMW M5, and Ninja S2R across the 116 km circuit, explore the Wano Coastal Dojo, or pilot the Kamov Ka-60 helicopter and superyacht — solo offline or live online.
         </p>
 
         {/* Playable 3D Hero Character Selector */}
@@ -160,30 +176,72 @@ export const GTATitleScreen: React.FC<GTATitleScreenProps> = ({
           </div>
         </div>
 
-        {/* Primary Start CTA Button */}
-        <div className="pt-1 flex flex-wrap items-center gap-4">
+        {/* Primary Play Actions: Single Player + Online Multiplayer + Quick Join */}
+        <div className="pt-1 flex flex-wrap items-center gap-2.5 sm:gap-3">
           <button
             type="button"
             onClick={() => {
               gameAudio.playMissionSuccess();
               onStartGame();
             }}
-            className="px-7 py-3 sm:px-8 sm:py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-black text-sm tracking-widest uppercase flex items-center gap-2.5 shadow-2xl transition-all transform hover:scale-105 active:scale-95 cursor-pointer"
+            className="px-6 py-3 sm:px-7 sm:py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-black text-xs sm:text-sm tracking-widest uppercase flex items-center gap-2 shadow-2xl transition-all transform hover:scale-[1.03] active:scale-95 cursor-pointer"
           >
             <Play className="w-4 h-4 fill-white" />
-            <span>START GAME</span>
+            <span>SINGLE PLAYER</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenMultiplayer('browse')}
+            className="px-5 py-3 sm:px-6 sm:py-3.5 rounded-xl bg-gradient-to-r from-sky-500 to-indigo-600 hover:from-sky-400 hover:to-indigo-500 text-white font-black text-xs sm:text-sm tracking-widest uppercase flex items-center gap-2 shadow-2xl transition-all transform hover:scale-[1.03] active:scale-95 cursor-pointer"
+          >
+            <Users className="w-4 h-4" />
+            <span>ONLINE MULTIPLAYER</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onQuickJoinMultiplayer}
+            className="px-4 py-3 sm:py-3.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 border border-amber-400/50 text-amber-300 font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl transition-colors cursor-pointer"
+            title="Join or create a public open-world room immediately"
+          >
+            <Zap className="w-3.5 h-3.5" />
+            <span>Quick Join</span>
           </button>
 
           <InstallGameButton />
+        </div>
 
+        <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px] text-slate-400">
+          <button
+            type="button"
+            onClick={() => onOpenMultiplayer('create')}
+            className="underline decoration-slate-600 hover:text-white cursor-pointer"
+          >
+            Create Room
+          </button>
+          <span>·</span>
+          <button
+            type="button"
+            onClick={() => onOpenMultiplayer('join')}
+            className="underline decoration-slate-600 hover:text-white cursor-pointer"
+          >
+            Join by Code
+          </button>
           {!isMobile ? (
-            <span className="text-xs text-slate-400 font-mono">
-              Press <kbd className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white font-bold">ENTER</kbd> or <kbd className="px-2 py-1 bg-slate-800 border border-slate-700 rounded text-white font-bold">SPACE</kbd>
-            </span>
+            <>
+              <span>·</span>
+              <span className="font-mono">
+                Press <kbd className="px-1.5 py-0.5 bg-slate-800 border border-slate-700 rounded text-white font-bold">ENTER</kbd> for Solo
+              </span>
+            </>
           ) : (
-            <span className="text-xs text-emerald-300/90 font-medium">
-              Touch controls ready (Portrait &amp; Landscape)
-            </span>
+            <>
+              <span>·</span>
+              <span className="text-emerald-300/90 font-medium">
+                Touch controls ready (Portrait &amp; Landscape)
+              </span>
+            </>
           )}
         </div>
       </div>

@@ -1,0 +1,43 @@
+name: VGrand CI Quality Gates
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Typecheck, Test & Production Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NODE_OPTIONS: --max-old-space-size=4096
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Reproducible install
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+      - name: TypeScript typecheck
+        run: npm run lint
+      - name: Automated test suite
+        run: npm test
+      - name: Production build
+        run: npm run build
+      - name: Verify build artifacts & world benchmark
+        run: |
+          test -s dist/index.html
+          test -d dist/assets
+          node scripts/bench-world.mjs
+          du -sh dist

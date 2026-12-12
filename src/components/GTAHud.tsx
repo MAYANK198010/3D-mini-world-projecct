@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { PlayerStats, ControlMode, CharacterSkinId, GraphicsQuality } from '../types';
+import { PlayerStats, ControlMode, CharacterSkinId, GraphicsQuality, ConnectionStatus } from '../types';
 import { CHARACTER_ROSTER } from '../game/characterAssets';
 import {
   Star,
@@ -22,6 +22,8 @@ import {
   User,
   Waves,
   Gauge,
+  SlidersHorizontal,
+  Users,
 } from 'lucide-react';
 
 interface GTAHudProps {
@@ -32,6 +34,12 @@ interface GTAHudProps {
   isPortrait: boolean;
   activeCharacter: CharacterSkinId;
   graphicsQuality: GraphicsQuality;
+  isMultiplayer?: boolean;
+  connectionStatus?: ConnectionStatus;
+  roomCode?: string;
+  playerCount?: number;
+  onOpenLobby?: () => void;
+  onOpenSettings?: () => void;
   onCycleGraphicsQuality: () => void;
   onCycleCharacter: () => void;
   onChangeControlMode: (mode: ControlMode) => void;
@@ -52,6 +60,12 @@ export const GTAHud: React.FC<GTAHudProps> = ({
   isPortrait,
   activeCharacter,
   graphicsQuality,
+  isMultiplayer = false,
+  connectionStatus = 'offline',
+  roomCode,
+  playerCount = 1,
+  onOpenLobby,
+  onOpenSettings,
   onCycleGraphicsQuality,
   onCycleCharacter,
   onChangeControlMode,
@@ -65,7 +79,16 @@ export const GTAHud: React.FC<GTAHudProps> = ({
 }) => {
   const isMobile = controlMode === 'mobile';
   const activeHeroMeta = CHARACTER_ROSTER.find((c) => c.id === activeCharacter) ?? CHARACTER_ROSTER[0];
-  const qualityShort = graphicsQuality === 'low' ? 'LOW' : graphicsQuality === 'medium' ? 'MED' : 'HIGH';
+  const qualityShort =
+    graphicsQuality === 'auto'
+      ? 'AUTO'
+      : graphicsQuality === 'ultra_low'
+      ? 'ULTRA'
+      : graphicsQuality === 'low'
+      ? 'LOW'
+      : graphicsQuality === 'medium'
+      ? 'MED'
+      : 'HIGH';
   const bikeShortLabel = stats.vehicleName?.toLowerCase().includes('scrambler')
     ? 'CAFÉ 900'
     : stats.vehicleName?.toLowerCase().includes('z-h2')
@@ -278,15 +301,38 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                 <Smartphone className="w-4 h-4 text-emerald-400" />
               </button>
 
-              {/* Graphics Quality Preset Toggle (LOW / MED / HIGH) */}
+              {/* Graphics Quality Preset Toggle (AUTO / ULTRA / LOW / MED / HIGH) */}
               <button
                 type="button"
                 onClick={onCycleGraphicsQuality}
                 className="h-9 px-2 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-[10px] font-black tracking-wider text-sky-300 shadow-lg active:scale-95 transition-transform cursor-pointer"
-                title={`Graphics Quality: ${graphicsQuality.toUpperCase()} — Tap to switch LOW / MED / HIGH`}
+                title={`Graphics Quality: ${graphicsQuality.toUpperCase()} — Tap to cycle presets`}
               >
                 {qualityShort}
               </button>
+
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="w-9 h-9 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-sky-300 shadow-lg active:scale-95 transition-transform cursor-pointer"
+                  title="Performance & Settings"
+                >
+                  <SlidersHorizontal className="w-4 h-4" />
+                </button>
+              )}
+
+              {isMultiplayer && onOpenLobby && (
+                <button
+                  type="button"
+                  onClick={onOpenLobby}
+                  className="h-9 px-2 rounded-xl bg-sky-950/90 hover:bg-sky-900 border border-sky-400/50 flex items-center gap-1 text-[10px] font-black text-sky-200 shadow-lg active:scale-95 transition-transform cursor-pointer"
+                  title="Open Multiplayer Room & Players"
+                >
+                  <Users className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{playerCount}</span>
+                </button>
+              )}
 
               {/* Mute Icon Button */}
               <button
@@ -458,11 +504,42 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                 type="button"
                 onClick={onCycleGraphicsQuality}
                 className="h-8 px-2.5 rounded bg-black/85 border border-slate-700 text-[10px] font-bold text-sky-300 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
-                title={`Graphics Quality: ${graphicsQuality.toUpperCase()} — Click to switch LOW / MED / HIGH for smoother FPS`}
+                title={`Graphics Quality: ${graphicsQuality.toUpperCase()} — Click to cycle AUTO / ULTRA / LOW / MED / HIGH`}
               >
                 <Gauge className="w-3.5 h-3.5 text-sky-400" />
                 <span>GFX: {qualityShort}</span>
               </button>
+
+              {onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="h-8 w-8 rounded bg-black/85 border border-slate-700 text-sky-300 hover:text-white transition-colors flex items-center justify-center cursor-pointer"
+                  title="Settings & Performance"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {isMultiplayer && onOpenLobby && (
+                <button
+                  type="button"
+                  onClick={onOpenLobby}
+                  className={`h-8 px-2.5 rounded border text-[10px] font-black tracking-wider transition-colors flex items-center gap-1.5 cursor-pointer ${
+                    connectionStatus === 'connected'
+                      ? 'bg-sky-950/90 border-sky-400/50 text-sky-200 hover:bg-sky-900'
+                      : 'bg-amber-950/90 border-amber-400/60 text-amber-200'
+                  }`}
+                  title="Manage Online Room, Room Code & Players"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>
+                    {connectionStatus === 'reconnecting'
+                      ? 'RECONNECTING...'
+                      : `ONLINE (${playerCount})${roomCode ? ` · ${roomCode}` : ''}`}
+                  </span>
+                </button>
+              )}
 
               <button
                 type="button"

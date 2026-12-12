@@ -9,6 +9,8 @@ import { DriveableVehicle, InteractiveDoor, WalkableSurface, INFRASTRUCTURE_BUIL
 import { RaceTrackData } from './raceTrack';
 import { gameAudio } from '../audio/soundEngine';
 import { ParticleSystem } from './particles';
+import { SpatialColliderGrid, SolidCollisionResult } from '../shared/spatialGrid';
+import { InputFlag } from '../shared/protocol';
 import {
   CHARACTER_ROSTER,
   UploadedCharacterModelId,
@@ -149,6 +151,14 @@ export class PlayerController {
 
   // Collision, Walkable Surfaces & 100km Racing Circuit
   private colliders: THREE.Box3[] = [];
+  private colliderGrid: SpatialColliderGrid<THREE.Box3>;
+  private readonly collisionScratch: SolidCollisionResult = {
+    x: 0,
+    z: 0,
+    collided: false,
+    normalX: 0,
+    normalZ: 0,
+  };
   private walkableSurfaces: WalkableSurface[] = [];
   private raceTrack?: RaceTrackData;
   private playerRadius: number = 0.55;
@@ -158,10 +168,12 @@ export class PlayerController {
     colliders: THREE.Box3[],
     walkableSurfaces: WalkableSurface[] = [],
     canvasElement?: HTMLCanvasElement,
-    raceTrack?: RaceTrackData
+    raceTrack?: RaceTrackData,
+    colliderGrid?: SpatialColliderGrid<THREE.Box3>
   ) {
     this.camera = camera;
     this.colliders = colliders;
+    this.colliderGrid = colliderGrid ?? new SpatialColliderGrid<THREE.Box3>(colliders);
     this.walkableSurfaces = walkableSurfaces;
     this.canvasElement = canvasElement ?? null;
     this.raceTrack = raceTrack;
@@ -2541,7 +2553,7 @@ export class PlayerController {
     }
   }
 
-  // --- Solid Wall, Tree, Boulder & Structure Collision Resolution (2-Pass Corner-Safe Sliding) ---
+  // --- Solid Wall, Tree, Boulder & Structure Collision Resolution (O(1) 32m Spatial Grid, 2-Pass Corner-Safe Sliding) ---
   private resolveSolidCollision(
     newX: number,
     newZ: number,
@@ -2549,57 +2561,9 @@ export class PlayerController {
     _oldZ: number,
     radius: number
   ): { x: number; z: number; collided: boolean; normalX: number; normalZ: number } {
-    let resolvedX = newX;
-    let resolvedZ = newZ;
-    let collided = false;
-    let normalX = 0;
-    let normalZ = 0;
-
     const feetY = this.playerPosition.y;
     const headY = this.playerPosition.y + 1.85;
-
-    for (let pass = 0; pass < 2; pass++) {
-      for (let i = 0; i < this.colliders.length; i++) {
-        const box = this.colliders[i];
-
-        // Vertical clearance: only collide if the actor overlaps the solid volume vertically
-        if (feetY + 0.18 >= box.max.y || headY <= box.min.y) {
-          continue;
-        }
-
-        const minX = box.min.x - radius;
-        const maxX = box.max.x + radius;
-        const minZ = box.min.z - radius;
-        const maxZ = box.max.z + radius;
-
-        if (resolvedX >= minX && resolvedX <= maxX && resolvedZ >= minZ && resolvedZ <= maxZ) {
-          collided = true;
-
-          const pushLeft = Math.abs(resolvedX - minX);
-          const pushRight = Math.abs(maxX - resolvedX);
-          const pushTop = Math.abs(resolvedZ - minZ);
-          const pushBottom = Math.abs(maxZ - resolvedZ);
-
-          const minPush = Math.min(pushLeft, pushRight, pushTop, pushBottom);
-
-          if (minPush === pushLeft) {
-            resolvedX = minX;
-            normalX = -1;
-          } else if (minPush === pushRight) {
-            resolvedX = maxX;
-            normalX = 1;
-          } else if (minPush === pushTop) {
-            resolvedZ = minZ;
-            normalZ = -1;
-          } else {
-            resolvedZ = maxZ;
-            normalZ = 1;
-          }
-        }
-      }
-    }
-
-    return { x: resolvedX, z: resolvedZ, collided, normalX, normalZ };
+    return this.colliderGrid.resolveSolid(newX, newZ, feetY, headY, radius, this.collisionScratch);
   }
 
   // Solid collision against parked vehicles so characters never walk or swim through cars, bikes, helos, or boats
@@ -3013,6 +2977,66 @@ export class PlayerController {
       this.activeVehicle.position.set(target.x, y + 0.25, target.z);
       this.activeVehicle.group.position.copy(this.activeVehicle.position);
       this.activeVehicle.speed = 0;
+    }
+    this.characterGroup.position.copy(this.playerPosition);
+  }
+
+  /**
+   * Captures normalized movement input + bitfield flags for 30 Hz -> 20 Hz multiplayer sync.
+   */
+  public getNetworkInputState(): { moveX: number; moveZ: number; yaw: number; flags: number } {
+    let moveX = this.virtualJoyX;
+    let moveZ = this.virtualJoyY;
+
+    if (this.keys['KeyW'] || this.keys['ArrowUp']) moveZ += 1;
+    if (this.keys['KeyS'] || this.keys['ArrowDown']) moveZ -= 1;
+    if (this.keys['KeyA'] || this.keys['ArrowLeft']) moveX -= 1;
+    if (this.keys['KeyD'] || this.keys['ArrowRight']) moveX += 1;
+
+    moveX = THREE.MathUtils.clamp(moveX, -1, 1);
+    moveZ = THREE.MathUtils.clamp(moveZ, -1, 1);
+
+    let flags = 0;
+    if (this.keys['ShiftLeft'] || this.keys['ShiftRight'] || this.virtualSprint) {
+      flags |= InputFlag.SPRINT | InputFlag.DESCEND;
+    }
+    if (this.keys['Space']) {
+      flags |= InputFlag.JUMP | InputFlag.DRIFT | InputFlag.ASCEND;
+    }
+    if (this.keys['KeyC'] || this.keys['KeyQ']) flags |= InputFlag.DIVE;
+    if (this.keys['KeyE']) flags |= InputFlag.INTERACT_DOOR;
+    if (this.keys['KeyF']) flags |= InputFlag.TOGGLE_VEHICLE;
+
+    // Camera-relative heading angle matching shared physicsStep convention
+    const yaw = this.inVehicle && this.activeVehicle ? this.activeVehicle.heading : this.camYaw + Math.PI;
+    return { moveX, moveZ, yaw, flags };
+  }
+
+  /**
+   * Smoothly blends or snaps local position to authoritative server reconciliation state.
+   */
+  public applyServerReconciliation(x: number, y: number, z: number, yaw: number, snap: boolean) {
+    if (this.inVehicle && this.activeVehicle) {
+      if (snap) {
+        this.activeVehicle.position.set(x, y, z);
+        this.activeVehicle.heading = yaw;
+      } else {
+        this.activeVehicle.position.x = THREE.MathUtils.lerp(this.activeVehicle.position.x, x, 0.25);
+        this.activeVehicle.position.y = THREE.MathUtils.lerp(this.activeVehicle.position.y, y, 0.25);
+        this.activeVehicle.position.z = THREE.MathUtils.lerp(this.activeVehicle.position.z, z, 0.25);
+      }
+      this.activeVehicle.group.position.copy(this.activeVehicle.position);
+      this.playerPosition.copy(this.activeVehicle.position);
+      return;
+    }
+
+    if (snap) {
+      this.playerPosition.set(x, y, z);
+      this.playerHeading = yaw;
+    } else {
+      this.playerPosition.x = THREE.MathUtils.lerp(this.playerPosition.x, x, 0.28);
+      this.playerPosition.y = THREE.MathUtils.lerp(this.playerPosition.y, y, 0.28);
+      this.playerPosition.z = THREE.MathUtils.lerp(this.playerPosition.z, z, 0.28);
     }
     this.characterGroup.position.copy(this.playerPosition);
   }

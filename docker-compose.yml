@@ -1,0 +1,33 @@
+services:
+  vgrand-multiplayer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: vgrand-multiplayer
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      DISABLE_VITE_MIDDLEWARE: "true"
+      ALLOWED_ORIGINS: "${ALLOWED_ORIGINS:-https://vgrand.uiapp.in,http://localhost:3000,http://127.0.0.1:3000}"
+      MAX_GLOBAL_CONNECTIONS: "${MAX_GLOBAL_CONNECTIONS:-8}"
+      MAX_ROOMS: "${MAX_ROOMS:-2}"
+      DEFAULT_ROOM_MAX_PLAYERS: "${DEFAULT_ROOM_MAX_PLAYERS:-4}"
+      HARD_ROOM_MAX_PLAYERS: "${HARD_ROOM_MAX_PLAYERS:-4}"
+      MAX_WS_BUFFERED_BYTES: "${MAX_WS_BUFFERED_BYTES:-32768}"
+      EMPTY_ROOM_GRACE_SEC: "${EMPTY_ROOM_GRACE_SEC:-15}"
+      RECONNECT_GRACE_SEC: "${RECONNECT_GRACE_SEC:-15}"
+      SERVER_PATCH_HZ: "${SERVER_PATCH_HZ:-12}"
+      WS_PING_INTERVAL_MS: "${WS_PING_INTERVAL_MS:-15000}"
+      WS_PING_MAX_RETRIES: "${WS_PING_MAX_RETRIES:-3}"
+    # Tuned for Render Free / 512 MB RAM free-tier hosting envelopes
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

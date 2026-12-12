@@ -587,18 +587,11 @@ export function buildNPCWorkSystem(
     }
 
     npcs.push(npc);
-
-    createCharacterInstance(spec.modelId)
-      .then((instance) => {
-        npc.instance = instance;
-        group.add(instance.root);
-      })
-      .catch(() => {
-        // Non-fatal fallback
-      });
+    // Defer heavy GLB character downloads until this NPC actually enters active player proximity!
   });
 
   // 4. Per-Frame Autonomous NPC Routine, Locomotion & Biomechanical Gait Update (Quality-Aware LOD)
+  const npcModelRequested = new Set<string>();
   let lodFrame = 0;
   const update = (
     time: number,
@@ -608,8 +601,23 @@ export function buildNPCWorkSystem(
   ) => {
     lodFrame++;
     const baseDt = Math.min(delta, 0.05);
-    const maxCullSq = quality === 'low' ? 9025 : quality === 'medium' ? 18225 : 28900; // 95m / 135m / 170m
-    const halfRateSq = quality === 'low' ? 1156 : quality === 'medium' ? 3025 : 999999; // 34m / 55m
+    const resolvedQ = quality === 'auto' ? 'medium' : quality;
+    const maxCullSq =
+      resolvedQ === 'ultra_low'
+        ? 5625
+        : resolvedQ === 'low'
+        ? 9025
+        : resolvedQ === 'medium'
+        ? 18225
+        : 28900; // 75m / 95m / 135m / 170m
+    const halfRateSq =
+      resolvedQ === 'ultra_low'
+        ? 625
+        : resolvedQ === 'low'
+        ? 1156
+        : resolvedQ === 'medium'
+        ? 3025
+        : 999999;
 
     for (let i = 0; i < npcs.length; i++) {
       const npc = npcs[i];
@@ -627,9 +635,25 @@ export function buildNPCWorkSystem(
       }
       npc.group.visible = true;
 
-      // Half-rate staggered update for mid-distance NPCs on low/medium quality
+      // Proximity-triggered lazy GLB load (avoids downloading distant zone character models at startup)
+      if (!npc.instance && !npcModelRequested.has(npc.id)) {
+        npcModelRequested.add(npc.id);
+        createCharacterInstance(npc.modelId)
+          .then((instance) => {
+            npc.instance = instance;
+            npc.group.add(instance.root);
+          })
+          .catch(() => {
+            // Non-fatal fallback
+          });
+      }
+
+      // Half/third-rate staggered update for mid-distance NPCs on lower quality tiers
       let dt = baseDt;
-      if (distPlayerSq > halfRateSq) {
+      if (resolvedQ === 'ultra_low' && distPlayerSq > halfRateSq) {
+        if ((lodFrame + i) % 3 !== 0) continue;
+        dt = Math.min(baseDt * 3, 0.1);
+      } else if (distPlayerSq > halfRateSq) {
         if (((lodFrame + i) & 1) === 1) continue;
         dt = Math.min(baseDt * 2, 0.08);
       }

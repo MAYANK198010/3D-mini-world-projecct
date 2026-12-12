@@ -10,19 +10,44 @@ import { GTAMinimap } from './components/GTAMinimap';
 import { GTAPauseMap } from './components/GTAPauseMap';
 import { GTAHud } from './components/GTAHud';
 import { MobileControls } from './components/MobileControls';
-import { GameMode, PlayerStats, MapBlip, CharacterSkinId, GraphicsQuality } from './types';
+import { SettingsModal } from './components/SettingsModal';
+import { PerformanceOverlay } from './components/PerformanceOverlay';
+import { ActiveLobbyState, MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
+import {
+  GameMode,
+  PlayerStats,
+  MapBlip,
+  CharacterSkinId,
+  GraphicsSettings,
+  PerformanceSnapshot,
+  ConnectionStatus,
+  RoomListing,
+  SessionMode,
+} from './types';
 import { gameAudio } from './audio/soundEngine';
 import { useDevicePlatform } from './utils/deviceDetector';
+import { loadSavedGraphicsSettings } from './game/perfMonitor';
+import {
+  loadSavedUsername,
+  saveUsername,
+  VGrandMultiplayerClient,
+} from './game/multiplayerClient';
 
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const gtaSceneRef = useRef<GTAScene | null>(null);
+  const mpClientRef = useRef<VGrandMultiplayerClient | null>(null);
 
   // Automatic PC vs Mobile Device Detection + Live Manual Override
   const { env, controlMode, setControlMode } = useDevicePlatform();
 
-  // Game States
+  // Game & Session States
   const [gameMode, setGameMode] = useState<GameMode>('title');
+  const [sessionMode, setSessionMode] = useState<SessionMode>('singleplayer');
+  const [settingsOpen, setSettingsOpen] = useState<boolean>(false);
+  const [lobbyOpen, setLobbyOpen] = useState<boolean>(false);
+  const [lobbyTab, setLobbyTab] = useState<'browse' | 'create' | 'join'>('browse');
+
   const [playerStats, setPlayerStats] = useState<PlayerStats>({
     health: 100,
     armor: 100,
@@ -44,9 +69,23 @@ export default function App() {
   const [customWaypoint, setCustomWaypoint] = useState<{ x: number; z: number } | null>(null);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [activeCharacter, setActiveCharacter] = useState<CharacterSkinId>('luffy');
-  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('medium');
+  const [graphicsSettings, setGraphicsSettings] = useState<GraphicsSettings>(() =>
+    loadSavedGraphicsSettings(env.isLowPowerMobile)
+  );
+  const [perfSnapshot, setPerfSnapshot] = useState<PerformanceSnapshot | null>(null);
 
-  // Initialize Three.js GTA Engine
+  // Multiplayer States
+  const [username, setUsername] = useState<string>(() => loadSavedUsername());
+  const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('offline');
+  const [mpError, setMpError] = useState<string | null>(null);
+  const [serverOnline, setServerOnline] = useState<boolean | null>(null);
+  const [serverStatusHint, setServerStatusHint] = useState<string | null>(null);
+  const [publicRooms, setPublicRooms] = useState<RoomListing[]>([]);
+  const [isLoadingRooms, setIsLoadingRooms] = useState<boolean>(false);
+  const [activeLobby, setActiveLobby] = useState<ActiveLobbyState | null>(null);
+  const [blockedIds, setBlockedIds] = useState<string[]>([]);
+
+  // Initialize Three.js VGrand Engine + Colyseus Multiplayer Client
   useEffect(() => {
     if (!canvasMountRef.current) return;
 
@@ -55,9 +94,41 @@ export default function App() {
 
     setBlips(gta.world.blips);
     setActiveCharacter(gta.player.activeCharacter);
-    setGraphicsQuality(gta.graphicsQuality);
+    setGraphicsSettings({ ...gta.graphicsSettings });
+
+    const mp = new VGrandMultiplayerClient({
+      onStatusChange: (status, errMsg) => {
+        setConnectionStatus(status);
+        setMpError(errMsg ?? null);
+      },
+      onLobbyChange: (lobby) => {
+        setActiveLobby(lobby);
+      },
+      onRemotePlayerUpsert: (snap) => {
+        gta.remotePlayers.upsertSnapshot(snap);
+      },
+      onRemotePlayerRemove: (sessionId) => {
+        gta.remotePlayers.removePeer(sessionId);
+      },
+      onLocalReconcile: (corr) => {
+        gta.player.applyServerReconciliation(corr.x, corr.y, corr.z, corr.yaw, corr.snap);
+      },
+      onDoorSync: (doorId, isOpen) => {
+        const door = gta.world.doors.find((d) => d.id === doorId);
+        if (door) door.isOpen = isOpen;
+      },
+      onNetworkMetrics: (metrics) => {
+        gta.updateNetworkTelemetry(metrics);
+      },
+    });
+    mpClientRef.current = mp;
+    const initialBlocked = mp.getBlockedPlayers();
+    setBlockedIds(initialBlocked);
+    gta.remotePlayers.setBlockedPlayers(initialBlocked);
+
     gta.player.onCharacterChange = (skin) => {
       setActiveCharacter(skin);
+      mp.sendSkinChange(skin);
     };
 
     gta.onStatsUpdate = (stats) => {
@@ -69,7 +140,24 @@ export default function App() {
       });
     };
 
+    gta.onPerformanceUpdate = (snap) => {
+      setPerfSnapshot(snap);
+    };
+
+    gta.onSimulationTick = (dt) => {
+      if (mp.isConnected() && gta.gameMode === 'playing') {
+        const input = gta.player.getNetworkInputState();
+        const pos = gta.player.inVehicle && gta.player.activeVehicle
+          ? gta.player.activeVehicle.position
+          : gta.player.playerPosition;
+        mp.recordLocalInput(input.moveX, input.moveZ, input.yaw, input.flags, pos.x, pos.y, pos.z);
+        mp.tickNetwork(dt);
+      }
+    };
+
     return () => {
+      void mp.leaveRoom();
+      mpClientRef.current = null;
       gta.dispose();
       gtaSceneRef.current = null;
     };
@@ -80,9 +168,17 @@ export default function App() {
     gtaSceneRef.current?.setControlMode(controlMode);
   }, [controlMode]);
 
-  // Global Keyboard Shortcuts (M or Esc to open/close GPS World Map)
+  // Global Keyboard Shortcuts (M or Esc for GPS World Map, T for Time of Day)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (settingsOpen || lobbyOpen) {
+        if (e.code === 'Escape') {
+          setSettingsOpen(false);
+          setLobbyOpen(false);
+        }
+        return;
+      }
+
       if (e.code === 'KeyM') {
         if (gameMode === 'playing') {
           setGameMode('map');
@@ -102,13 +198,137 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [gameMode]);
+  }, [gameMode, settingsOpen, lobbyOpen]);
 
-  const handleStartGame = () => {
+  const refreshMultiplayerState = useCallback(async () => {
+    const mp = mpClientRef.current;
+    if (!mp) return;
+    setIsLoadingRooms(true);
+    try {
+      const health = await mp.checkHealth();
+      setServerOnline(health.online);
+      setServerStatusHint(health.reason ?? null);
+      if (health.online) {
+        const rooms = await mp.fetchPublicRooms();
+        setPublicRooms(rooms);
+      } else {
+        setPublicRooms([]);
+      }
+    } catch {
+      setServerOnline(false);
+      setPublicRooms([]);
+    } finally {
+      setIsLoadingRooms(false);
+    }
+  }, []);
+
+  const handleStartSinglePlayer = useCallback(() => {
+    if (mpClientRef.current?.isConnected()) {
+      void mpClientRef.current.leaveRoom();
+      gtaSceneRef.current?.remotePlayers.clearAll();
+    }
+    setSessionMode('singleplayer');
+    setLobbyOpen(false);
     setGameMode('playing');
     gtaSceneRef.current?.setControlMode(controlMode);
     gtaSceneRef.current?.setGameMode('playing');
-  };
+  }, [controlMode]);
+
+  const handleOpenMultiplayer = useCallback(
+    (tab: 'browse' | 'create' | 'join' = 'browse') => {
+      setLobbyTab(tab);
+      setLobbyOpen(true);
+      setMpError(null);
+      if (gameMode === 'playing') {
+        gtaSceneRef.current?.player.exitPointerLock();
+      }
+      void refreshMultiplayerState();
+    },
+    [gameMode, refreshMultiplayerState]
+  );
+
+  const handleQuickJoin = useCallback(async () => {
+    const mp = mpClientRef.current;
+    if (!mp) return;
+    setLobbyTab('browse');
+    setLobbyOpen(true);
+    setMpError(null);
+    try {
+      await mp.quickJoin(username, activeCharacter);
+      setSessionMode('multiplayer');
+    } catch (err) {
+      setMpError(err instanceof Error ? err.message : 'Quick Join failed');
+      void refreshMultiplayerState();
+    }
+  }, [username, activeCharacter, refreshMultiplayerState]);
+
+  const handleCreateRoom = useCallback(
+    async (opts: { roomName: string; isPrivate: boolean; maxPlayers: number }) => {
+      const mp = mpClientRef.current;
+      if (!mp) return;
+      setMpError(null);
+      try {
+        await mp.createRoom({
+          name: username,
+          skin: activeCharacter,
+          roomName: opts.roomName,
+          isPrivate: opts.isPrivate,
+          maxPlayers: opts.maxPlayers,
+        });
+        setSessionMode('multiplayer');
+      } catch (err) {
+        setMpError(err instanceof Error ? err.message : 'Failed to create room');
+      }
+    },
+    [username, activeCharacter]
+  );
+
+  const handleJoinRoomById = useCallback(
+    async (roomId: string) => {
+      const mp = mpClientRef.current;
+      if (!mp) return;
+      setMpError(null);
+      try {
+        await mp.joinRoomById(roomId, username, activeCharacter);
+        setSessionMode('multiplayer');
+      } catch (err) {
+        setMpError(err instanceof Error ? err.message : 'Failed to join room');
+      }
+    },
+    [username, activeCharacter]
+  );
+
+  const handleJoinRoomByCode = useCallback(
+    async (code: string) => {
+      const mp = mpClientRef.current;
+      if (!mp) return;
+      setMpError(null);
+      try {
+        await mp.joinRoomByCode(code, username, activeCharacter);
+        setSessionMode('multiplayer');
+      } catch (err) {
+        setMpError(err instanceof Error ? err.message : 'Failed to join room with code');
+      }
+    },
+    [username, activeCharacter]
+  );
+
+  const handleEnterMultiplayerWorld = useCallback(() => {
+    setSessionMode('multiplayer');
+    setLobbyOpen(false);
+    setGameMode('playing');
+    gtaSceneRef.current?.setControlMode(controlMode);
+    gtaSceneRef.current?.setGameMode('playing');
+    gameAudio.playMissionSuccess();
+  }, [controlMode]);
+
+  const handleLeaveRoom = useCallback(async () => {
+    await mpClientRef.current?.leaveRoom();
+    gtaSceneRef.current?.remotePlayers.clearAll();
+    setSessionMode('singleplayer');
+    setActiveLobby(null);
+    void refreshMultiplayerState();
+  }, [refreshMultiplayerState]);
 
   const handleOpenPauseMap = () => {
     setGameMode('map');
@@ -122,6 +342,11 @@ export default function App() {
 
   const handleExitGame = () => {
     gameAudio.stopAll();
+    if (mpClientRef.current?.isConnected()) {
+      void mpClientRef.current.leaveRoom();
+      gtaSceneRef.current?.remotePlayers.clearAll();
+    }
+    setSessionMode('singleplayer');
     setGameMode('title');
     gtaSceneRef.current?.setGameMode('title');
   };
@@ -137,7 +362,7 @@ export default function App() {
 
   const handleToggleWantedLevel = () => {
     setPlayerStats((prev) => {
-      const nextLevel = (prev.wantedLevel + 1) % 6; // 0 to 5 stars
+      const nextLevel = (prev.wantedLevel + 1) % 6;
       if (gtaSceneRef.current) {
         gtaSceneRef.current.player.stats.wantedLevel = nextLevel;
       }
@@ -170,11 +395,31 @@ export default function App() {
   }, []);
 
   const handleEnterExitVehicle = useCallback(() => {
-    gtaSceneRef.current?.player.triggerEnterExitVehicle();
+    const gta = gtaSceneRef.current;
+    if (!gta) return;
+    const wasInVehicle = gta.player.inVehicle;
+    gta.player.triggerEnterExitVehicle();
+    if (mpClientRef.current?.isConnected()) {
+      if (!wasInVehicle && gta.player.inVehicle && gta.player.activeVehicle) {
+        mpClientRef.current.sendVehicleAction('enter', gta.player.activeVehicle.id);
+      } else if (wasInVehicle && !gta.player.inVehicle) {
+        mpClientRef.current.sendVehicleAction('exit');
+      }
+    }
   }, []);
 
   const handleDoorInteract = useCallback(() => {
-    gtaSceneRef.current?.player.triggerDoorInteract();
+    const gta = gtaSceneRef.current;
+    if (!gta) return;
+    const before = gta.world.doors.map((d) => d.isOpen);
+    gta.player.triggerDoorInteract();
+    if (mpClientRef.current?.isConnected()) {
+      gta.world.doors.forEach((d, idx) => {
+        if (d.isOpen !== before[idx]) {
+          mpClientRef.current?.sendDoorToggle(d.id);
+        }
+      });
+    }
   }, []);
 
   const handleHorn = useCallback(() => {
@@ -184,16 +429,44 @@ export default function App() {
   const handleSelectCharacter = useCallback((skin: CharacterSkinId) => {
     setActiveCharacter(skin);
     gtaSceneRef.current?.player.setCharacterSkin(skin);
+    mpClientRef.current?.sendSkinChange(skin);
   }, []);
 
   const handleCycleCharacter = useCallback(() => {
     const next = gtaSceneRef.current?.player.cycleCharacterSkin();
-    if (next) setActiveCharacter(next);
+    if (next) {
+      setActiveCharacter(next);
+      mpClientRef.current?.sendSkinChange(next);
+    }
   }, []);
 
   const handleCycleGraphicsQuality = useCallback(() => {
-    const next = gtaSceneRef.current?.cycleGraphicsQuality();
-    if (next) setGraphicsQuality(next);
+    const gta = gtaSceneRef.current;
+    if (!gta) return;
+    gta.cycleGraphicsQuality();
+    setGraphicsSettings({ ...gta.graphicsSettings });
+  }, []);
+
+  const handleChangeGraphicsSettings = useCallback((next: GraphicsSettings) => {
+    setGraphicsSettings(next);
+    gtaSceneRef.current?.applyGraphicsSettings(next);
+  }, []);
+
+  const handleChangeUsername = useCallback((raw: string) => {
+    setUsername(raw);
+    saveUsername(raw);
+  }, []);
+
+  const handleToggleBlockPlayer = useCallback((sessionId: string) => {
+    const mp = mpClientRef.current;
+    if (!mp) return;
+    const next = mp.toggleBlockPlayer(sessionId);
+    setBlockedIds(next);
+    gtaSceneRef.current?.remotePlayers.setBlockedPlayers(next);
+  }, []);
+
+  const handleReportPlayer = useCallback((sessionId: string) => {
+    mpClientRef.current?.reportPlayer(sessionId, 'in_game_report');
   }, []);
 
   return (
@@ -204,7 +477,10 @@ export default function App() {
       {/* 1. Title Screen & PC/Mobile Control Selector */}
       {gameMode === 'title' && (
         <GTATitleScreen
-          onStartGame={handleStartGame}
+          onStartGame={handleStartSinglePlayer}
+          onOpenMultiplayer={handleOpenMultiplayer}
+          onQuickJoinMultiplayer={() => void handleQuickJoin()}
+          onOpenSettings={() => setSettingsOpen(true)}
           controlMode={controlMode}
           detectedPlatform={env.detectedPlatform}
           onChangeControlMode={setControlMode}
@@ -223,7 +499,16 @@ export default function App() {
             detectedPlatform={env.detectedPlatform}
             isPortrait={env.isPortrait}
             activeCharacter={activeCharacter}
-            graphicsQuality={graphicsQuality}
+            graphicsQuality={graphicsSettings.quality}
+            isMultiplayer={sessionMode === 'multiplayer'}
+            connectionStatus={connectionStatus}
+            roomCode={activeLobby?.roomCode}
+            playerCount={activeLobby?.players.length ?? 1}
+            onOpenLobby={() => handleOpenMultiplayer('browse')}
+            onOpenSettings={() => {
+              gtaSceneRef.current?.player.exitPointerLock();
+              setSettingsOpen(true);
+            }}
             onCycleGraphicsQuality={handleCycleGraphicsQuality}
             onCycleCharacter={handleCycleCharacter}
             onChangeControlMode={setControlMode}
@@ -236,7 +521,7 @@ export default function App() {
             onExitGame={handleExitGame}
           />
 
-          {/* Adaptive Radar / Minimap (Bottom-Left on PC, Compact Top-Left on Mobile) */}
+          {/* Adaptive Radar / Minimap */}
           <GTAMinimap
             playerX={playerPos.x}
             playerZ={playerPos.z}
@@ -249,7 +534,7 @@ export default function App() {
             isPortrait={env.isPortrait}
           />
 
-          {/* Adaptive Mobile Touch Controls (Works cleanly in Vertical Portrait & Horizontal Landscape) */}
+          {/* Adaptive Mobile Touch Controls */}
           {controlMode === 'mobile' && (
             <MobileControls
               stats={playerStats}
@@ -279,6 +564,55 @@ export default function App() {
         onSetWaypoint={setCustomWaypoint}
         onTeleportPlayer={handleTeleportPlayer}
         stats={playerStats}
+      />
+
+      {/* 4. Optional Live Performance & Network Overlay (off by default, toggle in Settings) */}
+      {graphicsSettings.showPerfOverlay && perfSnapshot && (
+        <PerformanceOverlay
+          snapshot={perfSnapshot}
+          isMultiplayer={sessionMode === 'multiplayer'}
+        />
+      )}
+
+      {/* 5. Graphics, FPS Cap & Performance Settings Modal */}
+      <SettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        settings={graphicsSettings}
+        onChangeSettings={handleChangeGraphicsSettings}
+        controlMode={controlMode}
+        onChangeControlMode={setControlMode}
+        isMuted={isMuted}
+        onToggleMute={handleToggleMute}
+      />
+
+      {/* 6. Online Multiplayer Lobby, Room Browser & Moderation Modal */}
+      <MultiplayerLobbyModal
+        isOpen={lobbyOpen}
+        initialTab={lobbyTab}
+        onClose={() => setLobbyOpen(false)}
+        username={username}
+        onChangeUsername={handleChangeUsername}
+        connectionStatus={connectionStatus}
+        errorMessage={mpError}
+        serverOnline={serverOnline}
+        serverStatusHint={serverStatusHint}
+        publicRooms={publicRooms}
+        isLoadingRooms={isLoadingRooms}
+        activeLobby={activeLobby}
+        blockedIds={blockedIds}
+        onRefreshRooms={() => void refreshMultiplayerState()}
+        onQuickJoin={() => void handleQuickJoin()}
+        onCreateRoom={(opts) => void handleCreateRoom(opts)}
+        onJoinRoomById={(id) => void handleJoinRoomById(id)}
+        onJoinRoomByCode={(code) => void handleJoinRoomByCode(code)}
+        onEnterMultiplayerWorld={handleEnterMultiplayerWorld}
+        onLeaveRoom={() => void handleLeaveRoom()}
+        onPlaySinglePlayerFallback={handleStartSinglePlayer}
+        onKickPlayer={(sid) => mpClientRef.current?.kickPlayer(sid)}
+        onToggleRoomLock={(locked) => mpClientRef.current?.setRoomLocked(locked)}
+        onToggleBlockPlayer={handleToggleBlockPlayer}
+        onReportPlayer={handleReportPlayer}
       />
     </div>
   );
