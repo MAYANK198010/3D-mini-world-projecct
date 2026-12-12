@@ -8,6 +8,8 @@ import { MapBlip, PlayerStats } from '../types';
 import { X, Navigation, LocateFixed, FastForward, Compass, Shield, Power } from 'lucide-react';
 import { gameAudio } from '../audio/soundEngine';
 
+import { RadarRemotePlayer } from './GTAMinimap';
+
 interface GTAPauseMapProps {
   isOpen: boolean;
   onClose: () => void;
@@ -16,6 +18,8 @@ interface GTAPauseMapProps {
   playerZ: number;
   playerHeading: number;
   blips: MapBlip[];
+  remotePlayers?: RadarRemotePlayer[];
+  isMultiplayer?: boolean;
   customWaypoint: { x: number; z: number } | null;
   onSetWaypoint: (pos: { x: number; z: number } | null) => void;
   onTeleportPlayer: (x: number, z: number) => void;
@@ -30,6 +34,8 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
   playerZ,
   playerHeading,
   blips,
+  remotePlayers = [],
+  isMultiplayer = false,
   customWaypoint,
   onSetWaypoint,
   onTeleportPlayer,
@@ -305,6 +311,46 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
               );
             })}
 
+            {/* Online Multiplayer Peers */}
+            {remotePlayers.map(peer => {
+              const rPos = worldToMap(peer.x, peer.z);
+              return (
+                <g
+                  key={peer.sessionId}
+                  className="cursor-pointer"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSetWaypoint({ x: Math.round(peer.x), z: Math.round(peer.z) });
+                  }}
+                >
+                  <circle
+                    cx={rPos.x}
+                    cy={rPos.y}
+                    r="14"
+                    fill={peer.isHost ? 'rgba(251, 191, 36, 0.25)' : 'rgba(56, 189, 248, 0.28)'}
+                  />
+                  <circle
+                    cx={rPos.x}
+                    cy={rPos.y}
+                    r="8"
+                    fill={peer.isHost ? '#fbbf24' : '#38bdf8'}
+                    stroke="#ffffff"
+                    strokeWidth="2.5"
+                  />
+                  <text
+                    x={rPos.x}
+                    y={rPos.y - 16}
+                    textAnchor="middle"
+                    fill={peer.isHost ? '#fde68a' : '#7dd3fc'}
+                    fontSize="12"
+                    fontWeight="bold"
+                  >
+                    {peer.isHost ? `★ ${peer.name}` : peer.name}
+                  </text>
+                </g>
+              );
+            })}
+
             {/* Player Location Arrow Marker */}
             <g transform={`translate(${pMap.x}, ${pMap.y}) rotate(${(playerHeading * 180) / Math.PI})`}>
               <circle cx="0" cy="0" r="14" fill="rgba(59, 130, 246, 0.3)" />
@@ -366,16 +412,29 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
                     </p>
 
                     {isSelected && (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleTeleportToBlip(blip);
-                        }}
-                        className="mt-2.5 w-full py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow"
-                      >
-                        <FastForward className="w-3.5 h-3.5" />
-                        <span>FAST TRAVEL HERE</span>
-                      </button>
+                      isMultiplayer ? (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSetWaypoint({ x: Math.round(blip.x), z: Math.round(blip.z) });
+                          }}
+                          className="mt-2.5 w-full py-1.5 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow"
+                        >
+                          <Navigation className="w-3.5 h-3.5" />
+                          <span>SET GPS WAYPOINT</span>
+                        </button>
+                      ) : (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleTeleportToBlip(blip);
+                          }}
+                          className="mt-2.5 w-full py-1.5 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-colors shadow"
+                        >
+                          <FastForward className="w-3.5 h-3.5" />
+                          <span>FAST TRAVEL HERE</span>
+                        </button>
+                      )
                     )}
                   </div>
                 );

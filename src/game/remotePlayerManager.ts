@@ -9,6 +9,7 @@ import {
   INTERPOLATION_DELAY_MS,
   MAX_EXTRAPOLATION_MS,
 } from '../shared/protocol';
+import { getTerrainElevation } from '../shared/terrainMath';
 import {
   applyPoseDirectToCharacter,
   CharacterInstance,
@@ -37,6 +38,14 @@ export interface RemotePlayerSnapshot {
   receivedAtMs: number;
 }
 
+export interface VehicleTransformLookup {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  type: string;
+}
+
 interface BufferedSample {
   t: number;
   x: number;
@@ -48,6 +57,7 @@ interface BufferedSample {
   speed: number;
   poseMode: string;
   inVehicleId: string;
+  vehicleType: string;
 }
 
 interface RemoteAvatarEntity {
@@ -57,7 +67,7 @@ interface RemoteAvatarEntity {
   isHost: boolean;
   root: THREE.Group;
   avatarSlot: THREE.Group;
-  fallbackMesh: THREE.Mesh;
+  fallbackGroup: THREE.Group;
   nametag: THREE.Sprite;
   nametagTexture: THREE.CanvasTexture;
   shadowDisc: THREE.Mesh;
@@ -69,12 +79,20 @@ interface RemoteAvatarEntity {
   renderY: number;
   renderZ: number;
   renderYaw: number;
+  walkCycle: number;
+  swimPhase: number;
   blocked: boolean;
+  hasInitializedPos: boolean;
 }
 
 function lerpAngle(a: number, b: number, t: number): number {
-  let diff = ((b - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  const diff = ((b - a + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
   return a + diff * t;
+}
+
+function dampAngle(current: number, target: number, lambda: number, dt: number): number {
+  const diff = ((target - current + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+  return current + diff * (1 - Math.exp(-lambda * dt));
 }
 
 function createNametagSprite(name: string, isHost: boolean): {
@@ -82,62 +100,75 @@ function createNametagSprite(name: string, isHost: boolean): {
   texture: THREE.CanvasTexture;
 } {
   const canvas = document.createElement('canvas');
-  canvas.width = 256;
-  canvas.height = 64;
+  canvas.width = 320;
+  canvas.height = 72;
   const ctx = canvas.getContext('2d')!;
 
-  ctx.clearRect(0, 0, 256, 64);
-  ctx.fillStyle = 'rgba(2, 6, 23, 0.78)';
+  ctx.clearRect(0, 0, 320, 72);
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.84)';
   ctx.beginPath();
-  ctx.roundRect(12, 12, 232, 40, 12);
+  ctx.roundRect(10, 10, 300, 52, 14);
   ctx.fill();
 
-  ctx.strokeStyle = isHost ? 'rgba(251, 191, 36, 0.75)' : 'rgba(56, 189, 248, 0.65)';
-  ctx.lineWidth = 2;
+  ctx.strokeStyle = isHost ? 'rgba(251, 191, 36, 0.88)' : 'rgba(56, 189, 248, 0.78)';
+  ctx.lineWidth = 2.5;
   ctx.stroke();
 
-  ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
+  ctx.font = '800 24px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = isHost ? '#fde68a' : '#f8fafc';
   const label = isHost ? `★ ${name}` : name;
-  ctx.fillText(label.slice(0, 18), 128, 33);
+  ctx.fillText(label.slice(0, 18), 160, 37);
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: true });
+  texture.needsUpdate = true;
+  const mat = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: true,
+    depthWrite: false,
+  });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2.1, 0.52, 1);
-  sprite.position.set(0, 2.25, 0);
+  sprite.scale.set(2.3, 0.52, 1);
+  sprite.position.set(0, 2.28, 0);
+  sprite.renderOrder = 20;
   return { sprite, texture };
 }
 
 /**
  * Manages 3D avatars for remote multiplayer peers with:
- *  - 100ms render interpolation buffer (smooth even on jittery Wi-Fi / 4G)
- *  - Bounded extrapolation clamped strictly to <= 150ms
- *  - Reuse of VGrand's existing unified CharacterMotionSystem (CMS) & GLB hero cache
- *  - Client-side player blocklist hiding & complete GPU resource disposal.
+ *  - Smooth 110ms interpolation buffer + bounded <=150ms extrapolation + exponential damping
+ *  - Continuous per-peer walkCycle & swimPhase (zero limb-snap on walk/run transitions)
+ *  - Vehicle-aware mounting (hides inside enclosed car/helicopter cabins, seats on bike/ATV/boat)
+ *  - Depth-safe crisp nametags with distance scaling & clean GPU resource disposal.
  */
 export class RemotePlayerManager {
   private readonly scene: THREE.Scene;
   private readonly peers = new Map<string, RemoteAvatarEntity>();
   private readonly blockedIds = new Set<string>();
-  private interpolationDelayMs = INTERPOLATION_DELAY_MS;
+  private interpolationDelayMs = Math.max(INTERPOLATION_DELAY_MS, 110);
+  private vehicleLookup: ((vehicleId: string) => VehicleTransformLookup | null) | null = null;
 
-  private readonly fallbackGeo = new THREE.CapsuleGeometry(0.32, 1.05, 6, 10);
-  private readonly fallbackMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    roughness: 0.45,
-    metalness: 0.2,
-  });
+  // Shared fallback humanoid geometries & materials (used while GLB loads or for 'classic' skin)
+  private readonly headGeo = new THREE.SphereGeometry(0.18, 12, 10);
+  private readonly torsoGeo = new THREE.BoxGeometry(0.46, 0.62, 0.24);
+  private readonly limbGeo = new THREE.BoxGeometry(0.15, 0.68, 0.16);
+  private readonly skinMat = new THREE.MeshStandardMaterial({ color: 0xf1c29b, roughness: 0.65 });
+  private readonly jacketMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.45, metalness: 0.15 });
+  private readonly pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
   }
 
+  public setVehicleTransformProvider(fn: (vehicleId: string) => VehicleTransformLookup | null): void {
+    this.vehicleLookup = fn;
+  }
+
   public setInterpolationDelayMs(delayMs: number): void {
-    this.interpolationDelayMs = Math.max(80, Math.min(200, delayMs));
+    this.interpolationDelayMs = Math.max(85, Math.min(200, delayMs));
   }
 
   public setBlockedPlayers(ids: Iterable<string>): void {
@@ -184,11 +215,11 @@ export class RemotePlayerManager {
       speed: snap.speed,
       poseMode: snap.poseMode,
       inVehicleId: snap.inVehicleId,
+      vehicleType: snap.vehicleType,
     });
 
-    // Retain at most 16 recent snapshots (~1s at 15 Hz)
-    if (peer.samples.length > 16) {
-      peer.samples.splice(0, peer.samples.length - 16);
+    if (peer.samples.length > 18) {
+      peer.samples.splice(0, peer.samples.length - 18);
     }
   }
 
@@ -221,7 +252,8 @@ export class RemotePlayerManager {
     return out;
   }
 
-  public update(deltaSec: number, nowMs: number): void {
+  public update(deltaSec: number, nowMs: number, cameraPos?: THREE.Vector3): void {
+    const dt = Math.min(0.1, Math.max(0.001, deltaSec));
     const renderTime = nowMs - this.interpolationDelayMs;
 
     for (const peer of this.peers.values()) {
@@ -234,6 +266,8 @@ export class RemotePlayerManager {
       let targetYaw = peer.renderYaw;
       let speed = 0;
       let poseMode = 'idle';
+      let inVehicleId = '';
+      let vehicleType = 'none';
 
       if (samples.length === 1 || renderTime <= samples[0].t) {
         const s = samples[0];
@@ -243,8 +277,9 @@ export class RemotePlayerManager {
         targetYaw = s.yaw;
         speed = s.speed;
         poseMode = s.poseMode;
+        inVehicleId = s.inVehicleId;
+        vehicleType = s.vehicleType;
       } else if (renderTime >= samples[samples.length - 1].t) {
-        // Bounded dead-reckoning extrapolation strictly clamped to MAX_EXTRAPOLATION_MS (150ms)
         const last = samples[samples.length - 1];
         const extrapSec = Math.min(MAX_EXTRAPOLATION_MS, Math.max(0, renderTime - last.t)) / 1000;
         targetX = last.x + last.vx * extrapSec;
@@ -253,8 +288,9 @@ export class RemotePlayerManager {
         targetYaw = last.yaw;
         speed = last.speed;
         poseMode = last.poseMode;
+        inVehicleId = last.inVehicleId;
+        vehicleType = last.vehicleType;
       } else {
-        // Interpolate cleanly between bracketing snapshots
         for (let i = 0; i < samples.length - 1; i++) {
           const a = samples[i];
           const b = samples[i + 1];
@@ -267,23 +303,105 @@ export class RemotePlayerManager {
             targetYaw = lerpAngle(a.yaw, b.yaw, alpha);
             speed = a.speed + (b.speed - a.speed) * alpha;
             poseMode = b.poseMode;
+            inVehicleId = b.inVehicleId;
+            vehicleType = b.vehicleType;
             break;
           }
         }
       }
 
-      peer.renderX = targetX;
-      peer.renderY = targetY;
-      peer.renderZ = targetZ;
-      peer.renderYaw = targetYaw;
+      // Snap cleanly on first sample or large teleport; smooth damp otherwise to eliminate 12 Hz jitter
+      const jumpDist = Math.hypot(targetX - peer.renderX, targetZ - peer.renderZ);
+      if (!peer.hasInitializedPos || jumpDist > 16) {
+        peer.renderX = targetX;
+        peer.renderY = targetY;
+        peer.renderZ = targetZ;
+        peer.renderYaw = targetYaw;
+        peer.hasInitializedPos = true;
+      } else {
+        peer.renderX = THREE.MathUtils.damp(peer.renderX, targetX, 18, dt);
+        peer.renderY = THREE.MathUtils.damp(peer.renderY, targetY, 18, dt);
+        peer.renderZ = THREE.MathUtils.damp(peer.renderZ, targetZ, 18, dt);
+        peer.renderYaw = dampAngle(peer.renderYaw, targetYaw, 18, dt);
+      }
 
-      peer.root.position.set(targetX, targetY, targetZ);
-      peer.root.rotation.y = targetYaw;
+      const isDriving = Boolean(inVehicleId) || poseMode === 'drive';
+      const liveVehicle = isDriving && inVehicleId && this.vehicleLookup ? this.vehicleLookup(inVehicleId) : null;
+      const effVehicleType = liveVehicle?.type ?? vehicleType;
 
-      // Drive existing VGrand CMS gait & swimming/driving animations
+      if (isDriving) {
+        const vx = liveVehicle ? liveVehicle.x : peer.renderX;
+        const vy = liveVehicle ? liveVehicle.y : peer.renderY;
+        const vz = liveVehicle ? liveVehicle.z : peer.renderZ;
+        const vYaw = liveVehicle ? liveVehicle.yaw : peer.renderYaw;
+
+        peer.renderX = vx;
+        peer.renderY = vy;
+        peer.renderZ = vz;
+        peer.renderYaw = vYaw;
+        peer.root.position.set(vx, vy, vz);
+        peer.root.rotation.y = vYaw;
+        peer.shadowDisc.visible = false;
+
+        if (effVehicleType === 'car' || effVehicleType === 'rover') {
+          // Enclosed cabin: hide full body so it never clips through roof/windshield
+          peer.avatarSlot.visible = false;
+          peer.nametag.position.set(0, 2.55, 0);
+        } else if (effVehicleType === 'helicopter') {
+          peer.avatarSlot.visible = false;
+          peer.nametag.position.set(0, 3.7, 0);
+        } else if (effVehicleType === 'boat') {
+          peer.avatarSlot.visible = true;
+          peer.avatarSlot.position.set(0, 1.85, -0.4);
+          peer.nametag.position.set(0, 4.15, -0.4);
+        } else if (effVehicleType === 'atv') {
+          peer.avatarSlot.visible = true;
+          peer.avatarSlot.position.set(0, 0.48, -0.08);
+          peer.nametag.position.set(0, 2.65, 0);
+        } else {
+          // Motorcycle seat
+          peer.avatarSlot.visible = true;
+          peer.avatarSlot.position.set(0, 0.36, -0.1);
+          peer.nametag.position.set(0, 2.55, 0);
+        }
+      } else {
+        // On-foot or swimming: prevent ground sinking on hills
+        const isWaterPose = poseMode === 'swim' || poseMode === 'float' || poseMode === 'dive';
+        let finalY = peer.renderY;
+        if (!isWaterPose && poseMode !== 'jump') {
+          const terrainY = getTerrainElevation(peer.renderX, peer.renderZ);
+          if (Math.abs(finalY - terrainY) < 1.2) {
+            finalY = Math.max(terrainY, finalY);
+          }
+        }
+        peer.root.position.set(peer.renderX, finalY, peer.renderZ);
+        peer.root.rotation.y = peer.renderYaw;
+        peer.avatarSlot.visible = true;
+        peer.avatarSlot.position.set(0, 0, 0);
+        peer.shadowDisc.visible = !isWaterPose;
+        peer.nametag.position.set(0, 2.28, 0);
+      }
+
+      // Distance-responsive nametag visibility & subtle scaling
+      if (cameraPos) {
+        const dist = cameraPos.distanceTo(peer.root.position);
+        peer.nametag.visible = dist < 210;
+        const scaleBoost = THREE.MathUtils.clamp(0.85 + dist * 0.015, 0.9, 2.4);
+        peer.nametag.scale.set(2.2 * scaleBoost, 0.5 * scaleBoost, 1);
+      }
+
+      // Continuous phase accumulation (prevents limb-snapping on walk <-> run speed transitions)
+      if (speed > 0.25 && !isDriving) {
+        const strideFactor = poseMode === 'run' ? 1.08 : 1.45;
+        peer.walkCycle += dt * Math.min(16, speed) * strideFactor;
+      }
+      peer.swimPhase += dt * 3.8;
+
       const cmsMode: CMSPoseMode =
-        poseMode === 'drive'
-          ? 'bike'
+        isDriving
+          ? effVehicleType === 'boat'
+            ? 'idle'
+            : 'bike'
           : poseMode === 'dive'
           ? 'dive'
           : poseMode === 'swim'
@@ -297,24 +415,27 @@ export class RemotePlayerManager {
           : 'idle';
 
       const elapsed = nowMs * 0.001;
-      const speedRatio = Math.min(1, speed / 9.4);
+      const speedRatio = Math.min(1, speed / 14.0);
       const pose = peer.cms.update(
         {
           mode: cmsMode,
           time: elapsed,
-          walkCycle: elapsed * (poseMode === 'run' ? 11.5 : 7.2),
+          walkCycle: peer.walkCycle,
           speedRatio,
           isSprinting: poseMode === 'run',
           slopeLean: 0,
           steerAngle: 0,
           landingImpact: 0,
-          swimPhase: elapsed * 3.8,
+          swimPhase: peer.swimPhase,
           swimPitch: cmsMode === 'dive' ? 0.55 : cmsMode === 'swim' ? 0.25 : 0,
         },
-        deltaSec
+        dt
       );
 
-      if (peer.characterInstance) {
+      if (peer.characterInstance && peer.avatarSlot.visible) {
+        if (peer.characterInstance.mixer) {
+          peer.characterInstance.mixer.update(dt);
+        }
         applyPoseDirectToCharacter(peer.characterInstance, pose);
       }
     }
@@ -322,8 +443,30 @@ export class RemotePlayerManager {
 
   public dispose(): void {
     this.clearAll();
-    this.fallbackGeo.dispose();
-    this.fallbackMat.dispose();
+    this.headGeo.dispose();
+    this.torsoGeo.dispose();
+    this.limbGeo.dispose();
+    this.skinMat.dispose();
+    this.jacketMat.dispose();
+    this.pantsMat.dispose();
+  }
+
+  private buildFallbackHumanoid(): THREE.Group {
+    const g = new THREE.Group();
+    const head = new THREE.Mesh(this.headGeo, this.skinMat);
+    head.position.y = 1.56;
+    const torso = new THREE.Mesh(this.torsoGeo, this.jacketMat);
+    torso.position.y = 1.08;
+    const armL = new THREE.Mesh(this.limbGeo, this.jacketMat);
+    armL.position.set(-0.32, 1.02, 0);
+    const armR = new THREE.Mesh(this.limbGeo, this.jacketMat);
+    armR.position.set(0.32, 1.02, 0);
+    const legL = new THREE.Mesh(this.limbGeo, this.pantsMat);
+    legL.position.set(-0.13, 0.38, 0);
+    const legR = new THREE.Mesh(this.limbGeo, this.pantsMat);
+    legR.position.set(0.13, 0.38, 0);
+    g.add(head, torso, armL, armR, legL, legR);
+    return g;
   }
 
   private createPeer(snap: RemotePlayerSnapshot): RemoteAvatarEntity {
@@ -335,9 +478,8 @@ export class RemotePlayerManager {
     const avatarSlot = new THREE.Group();
     root.add(avatarSlot);
 
-    const fallbackMesh = new THREE.Mesh(this.fallbackGeo, this.fallbackMat);
-    fallbackMesh.position.y = 0.9;
-    avatarSlot.add(fallbackMesh);
+    const fallbackGroup = this.buildFallbackHumanoid();
+    avatarSlot.add(fallbackGroup);
 
     const shadowDisc = createCharacterShadowDisc();
     root.add(shadowDisc);
@@ -356,7 +498,7 @@ export class RemotePlayerManager {
       isHost: snap.isHost,
       root,
       avatarSlot,
-      fallbackMesh,
+      fallbackGroup,
       nametag,
       nametagTexture,
       shadowDisc,
@@ -368,40 +510,53 @@ export class RemotePlayerManager {
       renderY: snap.y,
       renderZ: snap.z,
       renderYaw: snap.yaw,
+      walkCycle: 0,
+      swimPhase: 0,
       blocked,
+      hasInitializedPos: false,
     };
 
     this.loadSkinForPeer(peer, snap.skin);
     return peer;
   }
 
+  private detachCharacterInstance(peer: RemoteAvatarEntity): void {
+    if (!peer.characterInstance) return;
+    if (peer.characterInstance.mixer) {
+      peer.characterInstance.mixer.stopAllAction();
+    }
+    peer.avatarSlot.remove(peer.characterInstance.root);
+    peer.characterInstance = null;
+  }
+
   private loadSkinForPeer(peer: RemoteAvatarEntity, skin: CharacterSkinId): void {
     if (skin === 'classic') {
-      if (peer.characterInstance) {
-        peer.avatarSlot.remove(peer.characterInstance.root);
-        peer.characterInstance = null;
-      }
-      peer.fallbackMesh.visible = true;
+      peer.loadingSkin = null;
+      this.detachCharacterInstance(peer);
+      peer.fallbackGroup.visible = true;
       return;
     }
 
     peer.loadingSkin = skin;
     createCharacterInstance(skin as UploadedCharacterModelId)
       .then((instance) => {
-        if (!this.peers.has(peer.sessionId) || peer.loadingSkin !== skin) return;
-        if (peer.characterInstance) {
-          peer.avatarSlot.remove(peer.characterInstance.root);
+        if (!this.peers.has(peer.sessionId) || peer.loadingSkin !== skin) {
+          if (instance.mixer) instance.mixer.stopAllAction();
+          return;
         }
+        this.detachCharacterInstance(peer);
         peer.characterInstance = instance;
         peer.avatarSlot.add(instance.root);
-        peer.fallbackMesh.visible = false;
+        peer.fallbackGroup.visible = false;
       })
       .catch(() => {
-        peer.fallbackMesh.visible = true;
+        peer.fallbackGroup.visible = true;
       });
   }
 
   private disposePeer(peer: RemoteAvatarEntity): void {
+    peer.loadingSkin = null;
+    this.detachCharacterInstance(peer);
     this.scene.remove(peer.root);
     peer.nametagTexture.dispose();
     (peer.nametag.material as THREE.SpriteMaterial).dispose();

@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GTAScene } from './game/gtaScene';
 import { GTATitleScreen } from './components/GTATitleScreen';
-import { GTAMinimap } from './components/GTAMinimap';
+import { GTAMinimap, RadarRemotePlayer } from './components/GTAMinimap';
 import { GTAPauseMap } from './components/GTAPauseMap';
 import { GTAHud } from './components/GTAHud';
 import { MobileControls } from './components/MobileControls';
@@ -37,6 +37,8 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement>(null);
   const gtaSceneRef = useRef<GTAScene | null>(null);
   const mpClientRef = useRef<VGrandMultiplayerClient | null>(null);
+  const sessionModeRef = useRef<SessionMode>('singleplayer');
+  const lobbyOpenRef = useRef<boolean>(false);
 
   // Automatic PC vs Mobile Device Detection + Live Manual Override
   const { env, controlMode, setControlMode } = useDevicePlatform();
@@ -66,6 +68,7 @@ export default function App() {
   });
 
   const [blips, setBlips] = useState<MapBlip[]>([]);
+  const [remoteMapPlayers, setRemoteMapPlayers] = useState<RadarRemotePlayer[]>([]);
   const [customWaypoint, setCustomWaypoint] = useState<{ x: number; z: number } | null>(null);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [activeCharacter, setActiveCharacter] = useState<CharacterSkinId>('luffy');
@@ -74,7 +77,7 @@ export default function App() {
   );
   const [perfSnapshot, setPerfSnapshot] = useState<PerformanceSnapshot | null>(null);
 
-  // Multiplayer States
+  // Multiplayer States (strictly dormant until user explicitly enters Multiplayer)
   const [username, setUsername] = useState<string>(() => loadSavedUsername());
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('offline');
   const [mpError, setMpError] = useState<string | null>(null);
@@ -85,7 +88,85 @@ export default function App() {
   const [activeLobby, setActiveLobby] = useState<ActiveLobbyState | null>(null);
   const [blockedIds, setBlockedIds] = useState<string[]>([]);
 
-  // Initialize Three.js VGrand Engine + Colyseus Multiplayer Client
+  useEffect(() => {
+    sessionModeRef.current = sessionMode;
+  }, [sessionMode]);
+
+  useEffect(() => {
+    lobbyOpenRef.current = lobbyOpen;
+  }, [lobbyOpen]);
+
+  /**
+   * Lazily instantiates VGrandMultiplayerClient ONLY when the user explicitly opens
+   * Multiplayer or clicks Quick Join. Single-Player runs 100% on local device resources
+   * with zero Render backend requests or WebSocket traffic.
+   */
+  const getOrCreateMultiplayerClient = useCallback((): VGrandMultiplayerClient | null => {
+    if (mpClientRef.current) return mpClientRef.current;
+    const gta = gtaSceneRef.current;
+    if (!gta) return null;
+
+    const mp = new VGrandMultiplayerClient({
+      onStatusChange: (status, errMsg) => {
+        setConnectionStatus(status);
+        setMpError(errMsg ?? null);
+      },
+      onLobbyChange: (lobby) => {
+        setActiveLobby(lobby);
+      },
+      onInitialSpawn: (spawn) => {
+        if (sessionModeRef.current === 'multiplayer' || mp.isConnected()) {
+          gta.player.syncInitialSpawn(spawn.x, spawn.y, spawn.z, spawn.yaw);
+        }
+      },
+      onRemotePlayerUpsert: (snap) => {
+        gta.remotePlayers.upsertSnapshot(snap);
+      },
+      onRemotePlayerRemove: (sessionId) => {
+        gta.remotePlayers.removePeer(sessionId);
+      },
+      onVehicleSync: (vehicles, localSessionId) => {
+        gta.syncRemoteVehicles(vehicles, localSessionId);
+      },
+      onTimeCycleSync: (timeCycle) => {
+        if (sessionModeRef.current === 'multiplayer') {
+          gta.syncMultiplayerTimeCycle(timeCycle);
+        }
+      },
+      onLocalReconcile: (corr) => {
+        if (sessionModeRef.current === 'multiplayer' && mp.isConnected()) {
+          gta.player.applyServerReconciliation(
+            corr.x,
+            corr.y,
+            corr.z,
+            corr.dx,
+            corr.dy,
+            corr.dz,
+            corr.yaw,
+            corr.snap
+          );
+        }
+      },
+      onDoorSync: (doorId, isOpen) => {
+        const door = gta.world.doors.find((d) => d.id === doorId);
+        if (door && door.isOpen !== isOpen) {
+          door.isOpen = isOpen;
+          door.targetProgress = isOpen ? 1.0 : 0.0;
+        }
+      },
+      onNetworkMetrics: (metrics) => {
+        gta.updateNetworkTelemetry(metrics);
+      },
+    });
+
+    mpClientRef.current = mp;
+    const initialBlocked = mp.getBlockedPlayers();
+    setBlockedIds(initialBlocked);
+    gta.remotePlayers.setBlockedPlayers(initialBlocked);
+    return mp;
+  }, []);
+
+  // Initialize local 3D Three.js VGrand Engine (100% local device resources by default)
   useEffect(() => {
     if (!canvasMountRef.current) return;
 
@@ -96,39 +177,31 @@ export default function App() {
     setActiveCharacter(gta.player.activeCharacter);
     setGraphicsSettings({ ...gta.graphicsSettings });
 
-    const mp = new VGrandMultiplayerClient({
-      onStatusChange: (status, errMsg) => {
-        setConnectionStatus(status);
-        setMpError(errMsg ?? null);
-      },
-      onLobbyChange: (lobby) => {
-        setActiveLobby(lobby);
-      },
-      onRemotePlayerUpsert: (snap) => {
-        gta.remotePlayers.upsertSnapshot(snap);
-      },
-      onRemotePlayerRemove: (sessionId) => {
-        gta.remotePlayers.removePeer(sessionId);
-      },
-      onLocalReconcile: (corr) => {
-        gta.player.applyServerReconciliation(corr.x, corr.y, corr.z, corr.yaw, corr.snap);
-      },
-      onDoorSync: (doorId, isOpen) => {
-        const door = gta.world.doors.find((d) => d.id === doorId);
-        if (door) door.isOpen = isOpen;
-      },
-      onNetworkMetrics: (metrics) => {
-        gta.updateNetworkTelemetry(metrics);
-      },
-    });
-    mpClientRef.current = mp;
-    const initialBlocked = mp.getBlockedPlayers();
-    setBlockedIds(initialBlocked);
-    gta.remotePlayers.setBlockedPlayers(initialBlocked);
-
+    // Local + Multiplayer gameplay event bridges (no-op in Single-Player)
     gta.player.onCharacterChange = (skin) => {
       setActiveCharacter(skin);
-      mp.sendSkinChange(skin);
+      if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
+        mpClientRef.current.sendSkinChange(skin);
+      }
+    };
+
+    gta.player.onVehicleStateChange = (action, vehicleId) => {
+      if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
+        mpClientRef.current.sendVehicleAction(action, vehicleId);
+      }
+    };
+
+    gta.player.onDoorToggled = (doorId) => {
+      if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
+        mpClientRef.current.sendDoorToggle(doorId);
+      }
+    };
+
+    gta.player.canEnterVehicle = (vehicleId) => {
+      if (sessionModeRef.current !== 'multiplayer' || !mpClientRef.current?.isConnected()) {
+        return true;
+      }
+      return !gta.isVehicleOccupiedByRemote(vehicleId);
     };
 
     gta.onStatsUpdate = (stats) => {
@@ -138,6 +211,11 @@ export default function App() {
         z: gta.player.playerPosition.z,
         heading: gta.player.playerHeading,
       });
+      if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
+        setRemoteMapPlayers(gta.remotePlayers.getRemotePositions());
+      } else {
+        setRemoteMapPlayers((prev) => (prev.length > 0 ? [] : prev));
+      }
     };
 
     gta.onPerformanceUpdate = (snap) => {
@@ -145,18 +223,24 @@ export default function App() {
     };
 
     gta.onSimulationTick = (dt) => {
-      if (mp.isConnected() && gta.gameMode === 'playing') {
+      // Strictly skip all multiplayer logic in Single-Player so 100% local device loop runs untouched
+      if (sessionModeRef.current !== 'multiplayer') return;
+      const mp = mpClientRef.current;
+      if (!mp || !mp.isConnected()) return;
+
+      if (gta.gameMode === 'playing') {
         const input = gta.player.getNetworkInputState();
-        const pos = gta.player.inVehicle && gta.player.activeVehicle
-          ? gta.player.activeVehicle.position
-          : gta.player.playerPosition;
+        const pos =
+          gta.player.inVehicle && gta.player.activeVehicle
+            ? gta.player.activeVehicle.position
+            : gta.player.playerPosition;
         mp.recordLocalInput(input.moveX, input.moveZ, input.yaw, input.flags, pos.x, pos.y, pos.z);
-        mp.tickNetwork(dt);
       }
+      mp.tickNetwork(dt);
     };
 
     return () => {
-      void mp.leaveRoom();
+      void mpClientRef.current?.leaveRoom();
       mpClientRef.current = null;
       gta.dispose();
       gtaSceneRef.current = null;
@@ -201,41 +285,68 @@ export default function App() {
   }, [gameMode, settingsOpen, lobbyOpen]);
 
   const refreshMultiplayerState = useCallback(async () => {
-    const mp = mpClientRef.current;
+    const mp = getOrCreateMultiplayerClient();
     if (!mp) return;
     setIsLoadingRooms(true);
+    setServerOnline(null);
+    setServerStatusHint(null);
     try {
       const health = await mp.checkHealth();
+      // Ignore stale responses if user already switched to Single-Player
+      if (!lobbyOpenRef.current && sessionModeRef.current === 'singleplayer') return;
       setServerOnline(health.online);
       setServerStatusHint(health.reason ?? null);
       if (health.online) {
         const rooms = await mp.fetchPublicRooms();
+        if (!lobbyOpenRef.current && sessionModeRef.current === 'singleplayer') return;
         setPublicRooms(rooms);
       } else {
         setPublicRooms([]);
       }
     } catch {
+      if (!lobbyOpenRef.current && sessionModeRef.current === 'singleplayer') return;
       setServerOnline(false);
       setPublicRooms([]);
     } finally {
       setIsLoadingRooms(false);
     }
+  }, [getOrCreateMultiplayerClient]);
+
+  // Disconnect & purge ALL multiplayer state so Single-Player runs 100% on local device resources
+  const ensureLocalSinglePlayerIsolation = useCallback(() => {
+    if (mpClientRef.current) {
+      void mpClientRef.current.leaveRoom();
+    }
+    gtaSceneRef.current?.remotePlayers.clearAll();
+    gtaSceneRef.current?.clearRemoteVehicles();
+    gtaSceneRef.current?.updateNetworkTelemetry({
+      pingMs: 0,
+      jitterMs: 0,
+      serverTickHz: 0,
+      rxKbps: 0,
+      txKbps: 0,
+      remotePlayers: 0,
+    });
+    sessionModeRef.current = 'singleplayer';
+    setSessionMode('singleplayer');
+    setActiveLobby(null);
+    setRemoteMapPlayers([]);
+    setConnectionStatus('offline');
+    setMpError(null);
+    setIsLoadingRooms(false);
   }, []);
 
   const handleStartSinglePlayer = useCallback(() => {
-    if (mpClientRef.current?.isConnected()) {
-      void mpClientRef.current.leaveRoom();
-      gtaSceneRef.current?.remotePlayers.clearAll();
-    }
-    setSessionMode('singleplayer');
+    ensureLocalSinglePlayerIsolation();
     setLobbyOpen(false);
     setGameMode('playing');
     gtaSceneRef.current?.setControlMode(controlMode);
     gtaSceneRef.current?.setGameMode('playing');
-  }, [controlMode]);
+  }, [controlMode, ensureLocalSinglePlayerIsolation]);
 
   const handleOpenMultiplayer = useCallback(
     (tab: 'browse' | 'create' | 'join' = 'browse') => {
+      lobbyOpenRef.current = true;
       setLobbyTab(tab);
       setLobbyOpen(true);
       setMpError(null);
@@ -247,24 +358,40 @@ export default function App() {
     [gameMode, refreshMultiplayerState]
   );
 
+  const handleCloseLobby = useCallback(() => {
+    lobbyOpenRef.current = false;
+    setLobbyOpen(false);
+    // If not connected to an online room, cancel any pending Render health/room fetch immediately
+    if (sessionModeRef.current !== 'multiplayer' && !mpClientRef.current?.isConnected()) {
+      mpClientRef.current?.abortPendingRequests();
+      setIsLoadingRooms(false);
+    }
+  }, []);
+
   const handleQuickJoin = useCallback(async () => {
-    const mp = mpClientRef.current;
+    const mp = getOrCreateMultiplayerClient();
     if (!mp) return;
+    lobbyOpenRef.current = true;
     setLobbyTab('browse');
     setLobbyOpen(true);
     setMpError(null);
     try {
       await mp.quickJoin(username, activeCharacter);
-      setSessionMode('multiplayer');
+      if (mp.isConnected()) {
+        sessionModeRef.current = 'multiplayer';
+        setSessionMode('multiplayer');
+      }
     } catch (err) {
       setMpError(err instanceof Error ? err.message : 'Quick Join failed');
-      void refreshMultiplayerState();
+      if (lobbyOpenRef.current) {
+        void refreshMultiplayerState();
+      }
     }
-  }, [username, activeCharacter, refreshMultiplayerState]);
+  }, [username, activeCharacter, getOrCreateMultiplayerClient, refreshMultiplayerState]);
 
   const handleCreateRoom = useCallback(
     async (opts: { roomName: string; isPrivate: boolean; maxPlayers: number }) => {
-      const mp = mpClientRef.current;
+      const mp = getOrCreateMultiplayerClient();
       if (!mp) return;
       setMpError(null);
       try {
@@ -275,45 +402,55 @@ export default function App() {
           isPrivate: opts.isPrivate,
           maxPlayers: opts.maxPlayers,
         });
-        setSessionMode('multiplayer');
+        if (mp.isConnected()) {
+          sessionModeRef.current = 'multiplayer';
+          setSessionMode('multiplayer');
+        }
       } catch (err) {
         setMpError(err instanceof Error ? err.message : 'Failed to create room');
       }
     },
-    [username, activeCharacter]
+    [username, activeCharacter, getOrCreateMultiplayerClient]
   );
 
   const handleJoinRoomById = useCallback(
     async (roomId: string) => {
-      const mp = mpClientRef.current;
+      const mp = getOrCreateMultiplayerClient();
       if (!mp) return;
       setMpError(null);
       try {
         await mp.joinRoomById(roomId, username, activeCharacter);
-        setSessionMode('multiplayer');
+        if (mp.isConnected()) {
+          sessionModeRef.current = 'multiplayer';
+          setSessionMode('multiplayer');
+        }
       } catch (err) {
         setMpError(err instanceof Error ? err.message : 'Failed to join room');
       }
     },
-    [username, activeCharacter]
+    [username, activeCharacter, getOrCreateMultiplayerClient]
   );
 
   const handleJoinRoomByCode = useCallback(
     async (code: string) => {
-      const mp = mpClientRef.current;
+      const mp = getOrCreateMultiplayerClient();
       if (!mp) return;
       setMpError(null);
       try {
         await mp.joinRoomByCode(code, username, activeCharacter);
-        setSessionMode('multiplayer');
+        if (mp.isConnected()) {
+          sessionModeRef.current = 'multiplayer';
+          setSessionMode('multiplayer');
+        }
       } catch (err) {
         setMpError(err instanceof Error ? err.message : 'Failed to join room with code');
       }
     },
-    [username, activeCharacter]
+    [username, activeCharacter, getOrCreateMultiplayerClient]
   );
 
   const handleEnterMultiplayerWorld = useCallback(() => {
+    sessionModeRef.current = 'multiplayer';
     setSessionMode('multiplayer');
     setLobbyOpen(false);
     setGameMode('playing');
@@ -325,9 +462,14 @@ export default function App() {
   const handleLeaveRoom = useCallback(async () => {
     await mpClientRef.current?.leaveRoom();
     gtaSceneRef.current?.remotePlayers.clearAll();
+    gtaSceneRef.current?.clearRemoteVehicles();
+    sessionModeRef.current = 'singleplayer';
     setSessionMode('singleplayer');
     setActiveLobby(null);
-    void refreshMultiplayerState();
+    setRemoteMapPlayers([]);
+    if (lobbyOpenRef.current) {
+      void refreshMultiplayerState();
+    }
   }, [refreshMultiplayerState]);
 
   const handleOpenPauseMap = () => {
@@ -342,16 +484,14 @@ export default function App() {
 
   const handleExitGame = () => {
     gameAudio.stopAll();
-    if (mpClientRef.current?.isConnected()) {
-      void mpClientRef.current.leaveRoom();
-      gtaSceneRef.current?.remotePlayers.clearAll();
-    }
-    setSessionMode('singleplayer');
+    ensureLocalSinglePlayerIsolation();
     setGameMode('title');
     gtaSceneRef.current?.setGameMode('title');
   };
 
   const handleTeleportPlayer = (x: number, z: number) => {
+    // Fast travel is Single-Player only (in Multiplayer, GPS sets a waypoint instead)
+    if (sessionModeRef.current === 'multiplayer') return;
     gtaSceneRef.current?.player.teleport(x, z);
     setPlayerPos({
       x,
@@ -377,7 +517,7 @@ export default function App() {
     gameAudio.setMuted(next);
   };
 
-  // Stable mobile control callbacks
+  // Stable mobile control callbacks (vehicle & door network sync is now driven centrally by PlayerController callbacks)
   const handleJoystickChange = useCallback((x: number, y: number) => {
     gtaSceneRef.current?.player.setVirtualJoystick(x, y);
   }, []);
@@ -395,31 +535,11 @@ export default function App() {
   }, []);
 
   const handleEnterExitVehicle = useCallback(() => {
-    const gta = gtaSceneRef.current;
-    if (!gta) return;
-    const wasInVehicle = gta.player.inVehicle;
-    gta.player.triggerEnterExitVehicle();
-    if (mpClientRef.current?.isConnected()) {
-      if (!wasInVehicle && gta.player.inVehicle && gta.player.activeVehicle) {
-        mpClientRef.current.sendVehicleAction('enter', gta.player.activeVehicle.id);
-      } else if (wasInVehicle && !gta.player.inVehicle) {
-        mpClientRef.current.sendVehicleAction('exit');
-      }
-    }
+    gtaSceneRef.current?.player.triggerEnterExitVehicle();
   }, []);
 
   const handleDoorInteract = useCallback(() => {
-    const gta = gtaSceneRef.current;
-    if (!gta) return;
-    const before = gta.world.doors.map((d) => d.isOpen);
-    gta.player.triggerDoorInteract();
-    if (mpClientRef.current?.isConnected()) {
-      gta.world.doors.forEach((d, idx) => {
-        if (d.isOpen !== before[idx]) {
-          mpClientRef.current?.sendDoorToggle(d.id);
-        }
-      });
-    }
+    gtaSceneRef.current?.player.triggerDoorInteract();
   }, []);
 
   const handleHorn = useCallback(() => {
@@ -429,14 +549,12 @@ export default function App() {
   const handleSelectCharacter = useCallback((skin: CharacterSkinId) => {
     setActiveCharacter(skin);
     gtaSceneRef.current?.player.setCharacterSkin(skin);
-    mpClientRef.current?.sendSkinChange(skin);
   }, []);
 
   const handleCycleCharacter = useCallback(() => {
     const next = gtaSceneRef.current?.player.cycleCharacterSkin();
     if (next) {
       setActiveCharacter(next);
-      mpClientRef.current?.sendSkinChange(next);
     }
   }, []);
 
@@ -528,6 +646,7 @@ export default function App() {
             playerHeading={playerPos.heading}
             stats={playerStats}
             blips={blips}
+            remotePlayers={sessionMode === 'multiplayer' ? remoteMapPlayers : []}
             customWaypoint={customWaypoint}
             onOpenPauseMap={handleOpenPauseMap}
             controlMode={controlMode}
@@ -560,6 +679,8 @@ export default function App() {
         playerZ={playerPos.z}
         playerHeading={playerPos.heading}
         blips={blips}
+        remotePlayers={sessionMode === 'multiplayer' ? remoteMapPlayers : []}
+        isMultiplayer={sessionMode === 'multiplayer'}
         customWaypoint={customWaypoint}
         onSetWaypoint={setCustomWaypoint}
         onTeleportPlayer={handleTeleportPlayer}
@@ -590,7 +711,7 @@ export default function App() {
       <MultiplayerLobbyModal
         isOpen={lobbyOpen}
         initialTab={lobbyTab}
-        onClose={() => setLobbyOpen(false)}
+        onClose={handleCloseLobby}
         username={username}
         onChangeUsername={handleChangeUsername}
         connectionStatus={connectionStatus}

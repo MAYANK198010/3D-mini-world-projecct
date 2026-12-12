@@ -135,7 +135,7 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
                   ? `${activeLobby.players.length} / ${activeLobby.maxPlayers} Players · ${
                       activeLobby.isPrivate ? 'Private Room' : 'Public Room'
                     }`
-                  : 'Authoritative 30 Hz Open World · 8–16 Players Per Room'}
+                  : `Authoritative 30 Hz Open World · Up to ${HARD_ROOM_MAX_PLAYERS} Players Per Room · Single-Player Runs 100% Locally`}
               </p>
             </div>
           </div>
@@ -151,6 +151,23 @@ export const MultiplayerLobbyModal: React.FC<MultiplayerLobbyModalProps> = ({
         </div>
 
         <div className="p-5 space-y-4 text-xs">
+          {/* Checking / Cold-Starting Render Free Notice */}
+          {isLoadingRooms && serverOnline === null && !activeLobby && (
+            <div className="rounded-xl bg-sky-950/50 border border-sky-500/40 p-3 flex items-center justify-between gap-3 text-sky-200">
+              <div className="flex items-center gap-2">
+                <RefreshCw className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
+                <span>Connecting to multiplayer server (Render Free may take 15–45s to wake)...</span>
+              </div>
+              <button
+                type="button"
+                onClick={onPlaySinglePlayerFallback}
+                className="shrink-0 px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black uppercase tracking-wider text-[10px] cursor-pointer"
+              >
+                Play Single-Player
+              </button>
+            </div>
+          )}
+
           {/* Server Offline / Error Notice + Guaranteed Single-Player Fallback */}
           {(serverOnline === false || errorMessage) && (
             <div className="rounded-xl bg-amber-950/50 border border-amber-500/40 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

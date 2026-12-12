@@ -57,12 +57,12 @@ export const VEHICLE_SPECS: Record<Exclude<SharedVehicleType, 'none'>, VehicleKi
   helicopter: { maxSpeed: 48, reverseSpeed: 20, accel: 22, brakeDecel: 20, drag: 0.85, turnSpeed: 1.9, radius: 2.6 },
 };
 
-const PLAYER_WALK_SPEED = 4.6;
-const PLAYER_SPRINT_SPEED = 9.4;
-const PLAYER_SWIM_SPEED = 3.8;
-const PLAYER_FAST_SWIM_SPEED = 6.2;
-const PLAYER_GRAVITY = 24.0;
-const PLAYER_JUMP_VELOCITY = 9.2;
+const PLAYER_WALK_SPEED = 6.6;
+const PLAYER_SPRINT_SPEED = 14.0;
+const PLAYER_SWIM_SPEED = 4.7;
+const PLAYER_FAST_SWIM_SPEED = 8.2;
+const PLAYER_GRAVITY = 22.0;
+const PLAYER_JUMP_VELOCITY = 7.5;
 const PLAYER_RADIUS = 0.55;
 
 export function createInitialSimState(x = 0, z = 18, yaw = 0): SimEntityState {
@@ -142,9 +142,9 @@ function stepOnFoot(
 
   const sinY = Math.sin(input.yaw);
   const cosY = Math.cos(input.yaw);
-  // World-space movement vector from camera-aligned yaw
-  const dirX = mx * cosY + mz * sinY;
-  const dirZ = -mx * sinY + mz * cosY;
+  // Three.js right-handed (+Y up): forward = (sinY, cosY), right = forward x up = (-cosY, sinY)
+  const dirX = -mx * cosY + mz * sinY;
+  const dirZ = mx * sinY + mz * cosY;
 
   if (inDeepWater) {
     const maxSpeed = isSprint ? PLAYER_FAST_SWIM_SPEED : PLAYER_SWIM_SPEED;
@@ -243,7 +243,7 @@ function stepOnFoot(
   else if (state.swimState === 'swim') state.poseMode = 'swim';
   else if (state.swimState === 'float') state.poseMode = 'float';
   else if (!state.grounded) state.poseMode = 'jump';
-  else if (state.speed > 5.5) state.poseMode = 'run';
+  else if (state.speed > 8.5) state.poseMode = 'run';
   else if (state.speed > 0.25) state.poseMode = 'walk';
   else state.poseMode = 'idle';
 
@@ -358,9 +358,9 @@ export function isWithinAuthoritativeEnvelope(
   const maxAllowedSpeed =
     next.vehicleType === 'none'
       ? PLAYER_SPRINT_SPEED * 1.45
-      : VEHICLE_SPECS[next.vehicleType].maxSpeed * 1.3;
+      : VEHICLE_SPECS[next.vehicleType].maxSpeed * 1.35;
   const dist2D = Math.hypot(next.x - prev.x, next.z - prev.z);
-  if (dist2D > maxAllowedSpeed * Math.max(0.05, dtSec) + 1.5) return false;
-  if (next.y < -25 || next.y > 280) return false;
+  if (dist2D > maxAllowedSpeed * Math.max(0.05, dtSec) + 2.5) return false;
+  if (next.y < -25 || next.y > 330) return false;
   return true;
 }

@@ -27,6 +27,22 @@ import {
 import { OpenWorldStateInstance, PlayerStateInstance } from '../shared/schemas';
 import { RemotePlayerSnapshot } from './remotePlayerManager';
 
+export interface RemoteVehicleSnapshot {
+  id: string;
+  name: string;
+  type: string;
+  driverSessionId: string;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  yaw: number;
+  speed: number;
+  steer: number;
+  rotorRpm: number;
+}
+
 export interface MultiplayerCallbacks {
   onStatusChange?: (status: ConnectionStatus, errorMessage?: string | null) => void;
   onLobbyChange?: (info: {
@@ -42,10 +58,16 @@ export interface MultiplayerCallbacks {
   } | null) => void;
   onRemotePlayerUpsert?: (snap: RemotePlayerSnapshot) => void;
   onRemotePlayerRemove?: (sessionId: string) => void;
+  onVehicleSync?: (vehicles: RemoteVehicleSnapshot[], localSessionId: string) => void;
+  onTimeCycleSync?: (timeCycle: number) => void;
+  onInitialSpawn?: (spawn: { x: number; y: number; z: number; yaw: number }) => void;
   onLocalReconcile?: (correction: {
     x: number;
     y: number;
     z: number;
+    dx: number;
+    dy: number;
+    dz: number;
     yaw: number;
     lastProcessedSeq: number;
     snap: boolean;
@@ -188,6 +210,10 @@ export class VGrandMultiplayerClient {
 
   private blockedIds = new Set<string>();
   private knownPeerIds = new Set<string>();
+  private hasSyncedInitialSpawn = false;
+  private healthAbortCtrl: AbortController | null = null;
+  private roomsAbortCtrl: AbortController | null = null;
+  private connectGen = 0;
 
   constructor(callbacks: MultiplayerCallbacks = {}) {
     this.callbacks = callbacks;
@@ -217,6 +243,18 @@ export class VGrandMultiplayerClient {
     return this.getBlockedPlayers();
   }
 
+  public abortPendingRequests(): void {
+    this.connectGen++;
+    if (this.healthAbortCtrl) {
+      this.healthAbortCtrl.abort();
+      this.healthAbortCtrl = null;
+    }
+    if (this.roomsAbortCtrl) {
+      this.roomsAbortCtrl.abort();
+      this.roomsAbortCtrl = null;
+    }
+  }
+
   public async checkHealth(): Promise<{ online: boolean; players?: number; rooms?: number; reason?: string }> {
     this.endpoints = resolveMultiplayerEndpoints();
     if (!this.endpoints.configured) {
@@ -225,11 +263,16 @@ export class VGrandMultiplayerClient {
         reason: 'Multiplayer backend URL (VITE_MULTIPLAYER_WS_URL) is not configured for this static host.',
       };
     }
+    if (this.healthAbortCtrl) {
+      this.healthAbortCtrl.abort();
+    }
+    const ctrl = new AbortController();
+    this.healthAbortCtrl = ctrl;
+    const timeout = window.setTimeout(() => ctrl.abort(), 12000);
     try {
-      const ctrl = new AbortController();
-      const timeout = window.setTimeout(() => ctrl.abort(), 3500);
       const res = await fetch(`${this.endpoints.httpUrl}/health`, { signal: ctrl.signal });
       window.clearTimeout(timeout);
+      if (this.healthAbortCtrl === ctrl) this.healthAbortCtrl = null;
       if (!res.ok) return { online: false, reason: `Server returned HTTP ${res.status}` };
       const data = (await res.json()) as { status?: string; players?: number; rooms?: number };
       return {
@@ -238,9 +281,12 @@ export class VGrandMultiplayerClient {
         rooms: data.rooms ?? 0,
       };
     } catch {
+      window.clearTimeout(timeout);
+      if (this.healthAbortCtrl === ctrl) this.healthAbortCtrl = null;
       return {
         online: false,
-        reason: 'Multiplayer server is currently offline or waking up. Single-Player remains fully available.',
+        reason:
+          'Multiplayer server is offline or cold-starting (Render Free takes 15–45s to wake). Click Refresh or play Single-Player offline.',
       };
     }
   }
@@ -248,11 +294,25 @@ export class VGrandMultiplayerClient {
   public async fetchPublicRooms(roomCode?: string): Promise<RoomListing[]> {
     this.endpoints = resolveMultiplayerEndpoints();
     if (!this.endpoints.configured) return [];
-    const qs = roomCode ? `?code=${encodeURIComponent(sanitizeRoomCode(roomCode))}` : '';
-    const res = await fetch(`${this.endpoints.httpUrl}/api/rooms${qs}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as { rooms?: RoomListing[] };
-    return data.rooms ?? [];
+    if (this.roomsAbortCtrl) {
+      this.roomsAbortCtrl.abort();
+    }
+    const ctrl = new AbortController();
+    this.roomsAbortCtrl = ctrl;
+    const timeout = window.setTimeout(() => ctrl.abort(), 10000);
+    try {
+      const qs = roomCode ? `?code=${encodeURIComponent(sanitizeRoomCode(roomCode))}` : '';
+      const res = await fetch(`${this.endpoints.httpUrl}/api/rooms${qs}`, { signal: ctrl.signal });
+      window.clearTimeout(timeout);
+      if (this.roomsAbortCtrl === ctrl) this.roomsAbortCtrl = null;
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as { rooms?: RoomListing[] };
+      return data.rooms ?? [];
+    } catch (err) {
+      window.clearTimeout(timeout);
+      if (this.roomsAbortCtrl === ctrl) this.roomsAbortCtrl = null;
+      throw err;
+    }
   }
 
   public async quickJoin(name: string, skin: CharacterSkinId): Promise<void> {
@@ -314,8 +374,10 @@ export class VGrandMultiplayerClient {
   }
 
   public async leaveRoom(): Promise<void> {
+    this.abortPendingRequests();
     this.stopTimers();
     this.reconnectionToken = null;
+    this.hasSyncedInitialSpawn = false;
     if (this.room) {
       const r = this.room;
       this.room = null;
@@ -333,6 +395,10 @@ export class VGrandMultiplayerClient {
     this.unackedHistory.length = 0;
     this.setStatus('offline', null);
     this.callbacks.onLobbyChange?.(null);
+  }
+
+  public resetPredictionHistory(): void {
+    this.unackedHistory.length = 0;
   }
 
   /**
@@ -423,7 +489,9 @@ export class VGrandMultiplayerClient {
   }
 
   public sendVehicleAction(action: 'enter' | 'exit', vehicleId?: string): void {
-    this.room?.send(MSG.VEHICLE_ACTION, { action, vehicleId });
+    if (!this.room || this.status !== 'connected') return;
+    this.resetPredictionHistory();
+    this.room.send(MSG.VEHICLE_ACTION, { action, vehicleId });
   }
 
   public kickPlayer(targetSessionId: string): void {
@@ -442,6 +510,7 @@ export class VGrandMultiplayerClient {
     fn: (client: Client) => Promise<Room<OpenWorldStateInstance>>
   ): Promise<void> {
     await this.leaveRoom();
+    const myGen = ++this.connectGen;
     this.endpoints = resolveMultiplayerEndpoints();
     if (!this.endpoints.configured) {
       const msg = 'No multiplayer server configured for this deployment. Play Single-Player offline!';
@@ -453,8 +522,18 @@ export class VGrandMultiplayerClient {
     try {
       this.client = new Client(this.endpoints.wsUrl);
       const room = await fn(this.client);
+      // If user switched to Single-Player while connecting, immediately close this late room!
+      if (myGen !== this.connectGen) {
+        try {
+          await room.leave(true);
+        } catch {
+          // ignore
+        }
+        return;
+      }
       this.attachRoom(room);
     } catch (err) {
+      if (myGen !== this.connectGen) return;
       const message = err instanceof Error ? err.message : 'Unable to connect to multiplayer server';
       this.setStatus('error', message);
       throw new Error(message);
@@ -464,6 +543,11 @@ export class VGrandMultiplayerClient {
   private attachRoom(room: Room<OpenWorldStateInstance>): void {
     this.room = room;
     this.reconnectionToken = room.reconnectionToken ?? null;
+    this.hasSyncedInitialSpawn = false;
+    this.inputSeq = 0;
+    this.clientTick = 0;
+    this.pendingSendQueue.length = 0;
+    this.unackedHistory.length = 0;
     this.setStatus('connected', null);
 
     room.onMessage(MSG.PONG, (msg: PongMessage) => {
@@ -563,6 +647,16 @@ export class VGrandMultiplayerClient {
       });
 
       if (sessionId === localId) {
+        if (!this.hasSyncedInitialSpawn) {
+          this.hasSyncedInitialSpawn = true;
+          this.callbacks.onInitialSpawn?.({
+            x: p.x,
+            y: p.y,
+            z: p.z,
+            yaw: p.yaw,
+          });
+          return;
+        }
         this.reconcileLocalPlayer(p);
         return;
       }
@@ -597,6 +691,34 @@ export class VGrandMultiplayerClient {
       }
     }
 
+    // Sync shared authoritative vehicles so all players see driven cars, bikes, ATVs, boats & choppers
+    if (this.callbacks.onVehicleSync && state.vehicles) {
+      const vehicleList: RemoteVehicleSnapshot[] = [];
+      state.vehicles.forEach((v) => {
+        vehicleList.push({
+          id: v.id,
+          name: v.name,
+          type: v.type,
+          driverSessionId: v.driverSessionId || '',
+          x: v.x,
+          y: v.y,
+          z: v.z,
+          vx: v.vx,
+          vz: v.vz,
+          yaw: v.yaw,
+          speed: v.speed,
+          steer: v.steer,
+          rotorRpm: v.rotorRpm,
+        });
+      });
+      this.callbacks.onVehicleSync(vehicleList, localId);
+    }
+
+    // Sync room day/night time-of-day smoothly
+    if (typeof state.timeCycle === 'number' && Number.isFinite(state.timeCycle)) {
+      this.callbacks.onTimeCycleSync?.(state.timeCycle);
+    }
+
     state.doors?.forEach((door, doorId) => {
       this.callbacks.onDoorSync?.(doorId, Boolean(door.isOpen));
     });
@@ -626,16 +748,26 @@ export class VGrandMultiplayerClient {
     }
 
     if (!matched) return;
-    const err = Math.hypot(serverPlayer.x - matched.px, serverPlayer.z - matched.pz);
-    if (err < RECONCILE_SILENT_THRESHOLD_M) return;
+    // Delta-offset reconciliation: compare server pos at ackSeq against our predicted pos at ackSeq
+    // (NOT against current pos 100ms later!) so high-speed movement never rubber-bands backwards!
+    const dx = serverPlayer.x - matched.px;
+    const dy = serverPlayer.y - matched.py;
+    const dz = serverPlayer.z - matched.pz;
+    const err = Math.hypot(dx, dz);
+    const silentThreshold = Math.max(RECONCILE_SILENT_THRESHOLD_M, 0.75);
+    const snapThreshold = Math.max(RECONCILE_SNAP_THRESHOLD_M, 6.5);
+    if (err < silentThreshold) return;
 
     this.callbacks.onLocalReconcile?.({
       x: serverPlayer.x,
       y: serverPlayer.y,
       z: serverPlayer.z,
+      dx,
+      dy,
+      dz,
       yaw: serverPlayer.yaw,
       lastProcessedSeq: ackSeq,
-      snap: err >= RECONCILE_SNAP_THRESHOLD_M,
+      snap: err >= snapThreshold,
     });
   }
 

@@ -166,3 +166,35 @@ test('Authoritative anti-cheat envelope rejects teleport/speed hacks', () => {
   hackCar.x += 99;
   assert.equal(isWithinAuthoritativeEnvelope(prevCar, hackCar, 0.033), false);
 });
+
+test('On-foot forward and strafe directions match Three.js right-handed camera yaw convention', () => {
+  const grid = new SpatialColliderGrid<AABB3>(buildServerStaticColliders());
+
+  // Camera behind player at camYaw = 0 -> input.yaw = Math.PI (facing -Z)
+  const fwd = createInitialSimState(0, 0, Math.PI);
+  for (let i = 1; i <= 15; i++) {
+    stepEntityPhysics(
+      fwd,
+      { seq: i, clientTick: i, moveX: 0, moveZ: 1, yaw: Math.PI, flags: 0 },
+      i * SIM_FIXED_DT,
+      grid,
+      SIM_FIXED_DT
+    );
+  }
+  assert.ok(fwd.z < -1.0, `Expected forward (W) at yaw=PI to move toward -Z, got z=${fwd.z}`);
+  assert.ok(Math.abs(fwd.x) < 0.05, `Expected pure forward movement with ~0 X drift, got x=${fwd.x}`);
+
+  // Strafe right (D, moveX = +1) when facing -Z (yaw = Math.PI) MUST move toward +X
+  const right = createInitialSimState(0, 0, Math.PI);
+  for (let i = 1; i <= 15; i++) {
+    stepEntityPhysics(
+      right,
+      { seq: i, clientTick: i, moveX: 1, moveZ: 0, yaw: Math.PI, flags: 0 },
+      i * SIM_FIXED_DT,
+      grid,
+      SIM_FIXED_DT
+    );
+  }
+  assert.ok(right.x > 1.0, `Expected strafe right (D) at yaw=PI to move toward +X, got x=${right.x}`);
+  assert.ok(Math.abs(right.z) < 0.05, `Expected pure right strafe with ~0 Z drift, got z=${right.z}`);
+});

@@ -27,6 +27,7 @@ import {
   TIER_CONFIGS,
 } from './perfMonitor';
 import { RemotePlayerManager } from './remotePlayerManager';
+import { RemoteVehicleSnapshot } from './multiplayerClient';
 import { SIM_FIXED_DT } from '../shared/protocol';
 
 interface AtmosphereKeyframe {
@@ -273,6 +274,21 @@ export class GTAScene {
   public onSimulationTick?: (dt: number) => void;
   private hudSyncAccum: number = 0;
 
+  // Authoritative remote-vehicle interpolation state (active ONLY in online multiplayer)
+  private remoteVehicleStates = new Map<
+    string,
+    {
+      driverSessionId: string;
+      targetX: number;
+      targetY: number;
+      targetZ: number;
+      targetYaw: number;
+      speed: number;
+      steer: number;
+      rotorRpm: number;
+    }
+  >();
+
   private frameId: number = 0;
   private isDisposed: boolean = false;
   private clock: THREE.Clock = new THREE.Clock();
@@ -509,6 +525,17 @@ export class GTAScene {
 
     // 9B. Instantiate Multiplayer Remote Player Renderer
     this.remotePlayers = new RemotePlayerManager(this.scene);
+    this.remotePlayers.setVehicleTransformProvider((vehicleId) => {
+      const v = this.world.vehicles.find((veh) => veh.id === vehicleId);
+      if (!v) return null;
+      return {
+        x: v.position.x,
+        y: v.position.y,
+        z: v.position.z,
+        yaw: v.heading,
+        type: v.type,
+      };
+    });
 
     // 10. Instantiate Player Controller (using O(1) SpatialColliderGrid)
     this.player = new PlayerController(
@@ -704,6 +731,114 @@ export class GTAScene {
     this.player.syncClockFromCycle(this.timeCycle);
   }
 
+  public syncMultiplayerTimeCycle(serverTimeCycle: number): void {
+    const normalized = ((serverTimeCycle % 1) + 1) % 1;
+    let diff = normalized - this.timeCycle;
+    if (diff > 0.5) diff -= 1;
+    if (diff < -0.5) diff += 1;
+    // Gently converge if drift > 0.015 (~20 game minutes) so sky never stutters
+    if (Math.abs(diff) > 0.015) {
+      this.timeCycle = (this.timeCycle + diff * 0.25 + 1) % 1;
+      this.player.syncClockFromCycle(this.timeCycle);
+    }
+  }
+
+  public syncRemoteVehicles(snapshots: RemoteVehicleSnapshot[], localSessionId: string): void {
+    const seen = new Set<string>();
+    for (const snap of snapshots) {
+      seen.add(snap.id);
+      // Do not overwrite the vehicle the local player is actively driving
+      if (
+        snap.driverSessionId === localSessionId ||
+        (this.player.inVehicle && this.player.activeVehicle?.id === snap.id)
+      ) {
+        this.remoteVehicleStates.delete(snap.id);
+        continue;
+      }
+
+      const prev = this.remoteVehicleStates.get(snap.id);
+      if (snap.driverSessionId !== '' || prev) {
+        this.remoteVehicleStates.set(snap.id, {
+          driverSessionId: snap.driverSessionId,
+          targetX: snap.x,
+          targetY: snap.y,
+          targetZ: snap.z,
+          targetYaw: snap.yaw,
+          speed: snap.speed,
+          steer: snap.steer,
+          rotorRpm: snap.rotorRpm,
+        });
+      }
+    }
+
+    for (const id of Array.from(this.remoteVehicleStates.keys())) {
+      if (!seen.has(id)) {
+        this.remoteVehicleStates.delete(id);
+      }
+    }
+  }
+
+  public clearRemoteVehicles(): void {
+    this.remoteVehicleStates.clear();
+  }
+
+  public isVehicleOccupiedByRemote(vehicleId: string): boolean {
+    const state = this.remoteVehicleStates.get(vehicleId);
+    return Boolean(state && state.driverSessionId !== '');
+  }
+
+  private updateRemoteVehicles(deltaSec: number): void {
+    if (this.remoteVehicleStates.size === 0) return;
+    const dt = Math.min(0.1, Math.max(0.001, deltaSec));
+
+    for (const [id, st] of this.remoteVehicleStates.entries()) {
+      const v = this.world.vehicles.find((veh) => veh.id === id);
+      if (!v) continue;
+      if (this.player.inVehicle && this.player.activeVehicle?.id === id) continue;
+
+      const dist = Math.hypot(st.targetX - v.position.x, st.targetZ - v.position.z);
+      if (dist > 25) {
+        v.position.set(st.targetX, st.targetY, st.targetZ);
+        v.heading = st.targetYaw;
+      } else {
+        v.position.x = THREE.MathUtils.damp(v.position.x, st.targetX, 14, dt);
+        v.position.y = THREE.MathUtils.damp(v.position.y, st.targetY, 14, dt);
+        v.position.z = THREE.MathUtils.damp(v.position.z, st.targetZ, 14, dt);
+        const yawDiff = ((st.targetYaw - v.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
+        v.heading += yawDiff * (1 - Math.exp(-14 * dt));
+      }
+
+      v.speed = st.speed;
+      v.steerAngle = st.steer;
+      v.group.position.copy(v.position);
+      v.group.rotation.y = v.heading;
+
+      // Animate spinning wheels & steering on remotely driven land vehicles
+      if (v.wheels && v.wheels.length > 0 && Math.abs(st.speed) > 0.1) {
+        const wheelSpin = st.speed * dt * 2.2;
+        for (let i = 0; i < v.wheels.length; i++) {
+          v.wheels[i].rotation.x += wheelSpin;
+        }
+      }
+      if (v.frontLeftSteerPivot) v.frontLeftSteerPivot.rotation.y = -st.steer;
+      if (v.frontRightSteerPivot) v.frontRightSteerPivot.rotation.y = -st.steer;
+      if (v.forkPivot) v.forkPivot.rotation.y = -st.steer;
+
+      // Animate spinning helicopter blades when remotely flown
+      if (v.type === 'helicopter') {
+        v.rotorRpm = THREE.MathUtils.damp(v.rotorRpm ?? 0, st.rotorRpm, 4, dt);
+        v.rotorAngle = (v.rotorAngle ?? 0) + ((v.rotorRpm ?? 0) * ((Math.PI * 2) / 60)) * dt;
+        if (v.mainRotor) v.mainRotor.rotation.y = v.rotorAngle;
+        if (v.tailRotor) v.tailRotor.rotation.z = v.rotorAngle * 4.5;
+      }
+
+      // Release entry once parked and converged
+      if (st.driverSessionId === '' && Math.abs(st.speed) < 0.08 && dist < 0.15) {
+        this.remoteVehicleStates.delete(id);
+      }
+    }
+  }
+
   private onResize = () => {
     if (!this.container || !this.renderer || !this.camera) return;
     const width = this.container.clientWidth;
@@ -827,8 +962,9 @@ export class GTAScene {
         this.particleSystem.update(SIM_FIXED_DT);
       }
 
-      // 2. Render-rate remote multiplayer peer interpolation & velocity-aware world chunk streaming
-      this.remotePlayers.update(renderDeltaSec, nowMs);
+      // 2. Render-rate remote multiplayer vehicle & peer interpolation + velocity-aware chunk streaming
+      this.updateRemoteVehicles(renderDeltaSec);
+      this.remotePlayers.update(renderDeltaSec, nowMs, this.camera.position);
 
       const focusPos =
         this.player.inVehicle && this.player.activeVehicle

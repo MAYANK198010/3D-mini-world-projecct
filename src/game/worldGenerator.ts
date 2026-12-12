@@ -3419,6 +3419,7 @@ function buildEnterableInfrastructureBuilding(
   // 11. Driveable Vehicles Setup - Parked OUTSIDE Safehouse Motor Court, Across City, Airbase & Ocean Marina
   // Vehicle 1: BMW M5 Competition (Marina Bay Blue) - Parked OUTSIDE Safehouse in Front Motor Court (Stall 1)
   const bmwM5 = createBMWM5Mesh('BMW M5 Competition (Marina Bay Blue)', 0x1d4ed8);
+  bmwM5.id = 'veh_m5_safehouse';
   bmwM5.position.set(10, 3.25, 58); // Outside in open-air motor court (18m in front of house)
   bmwM5.heading = Math.PI; // Pointing forward down the driveway
   bmwM5.group.position.copy(bmwM5.position);
@@ -3428,6 +3429,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 2: Kawasaki Ninja ZX-6R KRT Superbike (PBR Uploaded Textures) - Parked OUTSIDE Safehouse Motor Court (Stall 2)
   const ninjaBike = createUpgradedMotorcycleMesh('Kawasaki Ninja ZX-6R KRT', 'zx6r', 0x22c55e);
+  ninjaBike.id = 'veh_bike_safehouse';
   ninjaBike.position.set(18, 3.25, 58); // Outside in open-air motor court right beside M5
   ninjaBike.heading = Math.PI; // Pointing forward down the driveway
   ninjaBike.group.position.copy(ninjaBike.position);
@@ -3437,6 +3439,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 2B: Yamaha Raptor 700R Quad ATV - Parked OUTSIDE Safehouse Motor Court (Stall 3)
   const raptorSafehouse = createYamahaRaptorATVMesh('Yamaha Raptor 700R ATV');
+  raptorSafehouse.id = 'veh_atv_safehouse';
   raptorSafehouse.position.set(25.5, 3.25, 58);
   raptorSafehouse.heading = Math.PI;
   raptorSafehouse.group.position.copy(raptorSafehouse.position);
@@ -3446,6 +3449,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 3: Luxury Ocean Superyacht (Oceanic Predator 50) - Parked at Marina Dock Pier
   const superYachtMarina = createSuperYachtMesh('Oceanic Predator 50 Superyacht', 0xf8fafc);
+  superYachtMarina.id = 'veh_yacht_marina';
   superYachtMarina.position.set(-89, 0.1, 40);
   superYachtMarina.heading = -Math.PI / 2; // Pointing West into open endless ocean
   superYachtMarina.group.position.copy(superYachtMarina.position);
@@ -3455,6 +3459,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 4: Safehouse Private Coastal Superyacht (Sovereign 50) - Parked at Safehouse Boat Dock
   const superYachtSafehouse = createSuperYachtMesh('Safehouse Sovereign 50 Yacht', 0x0f172a);
+  superYachtSafehouse.id = 'veh_yacht_safehouse';
   superYachtSafehouse.position.set(-72, 0.1, 88);
   superYachtSafehouse.heading = -Math.PI / 2; // Pointing West into open sea
   superYachtSafehouse.group.position.copy(superYachtSafehouse.position);
@@ -3464,6 +3469,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 5: High-Speed Electric Mobility Rover (Parked near Downtown Plaza)
   const mobilityRover = createMobilityRoverMesh();
+  mobilityRover.id = 'veh_rover_downtown';
   mobilityRover.position.set(-44, 0.25, -20);
   mobilityRover.group.position.copy(mobilityRover.position);
   worldGroup.add(mobilityRover.group);
@@ -3471,6 +3477,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 6: BMW M5 CS (Frozen Deep Green) (Downtown Financial Center)
   const bmwM5CS = createBMWM5Mesh('BMW M5 CS (Frozen Deep Green)', 0x14532d);
+  bmwM5CS.id = 'veh_m5_downtown';
   bmwM5CS.position.set(46, 0.25, -25);
   bmwM5CS.group.position.copy(bmwM5CS.position);
   worldGroup.add(bmwM5CS.group);
@@ -3478,6 +3485,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 7: Kawasaki Z-H2 Hyper-Naked Streetfighter (Downtown sports hub)
   const ninjaBike2 = createUpgradedMotorcycleMesh('Kawasaki Z-H2 Streetfighter', 'streetfighter', 0xef4444);
+  ninjaBike2.id = 'veh_bike_downtown';
   ninjaBike2.position.set(-26, 0.25, -60);
   ninjaBike2.group.position.copy(ninjaBike2.position);
   worldGroup.add(ninjaBike2.group);
@@ -3485,6 +3493,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 7B: Kawasaki Z-H2 Hyper-Naked (Parked outside Vinewood Sunrise Residence)
   const streetfighterVilla = createUpgradedMotorcycleMesh('Kawasaki Z-H2 (Vinewood)', 'streetfighter', 0xef4444);
+  streetfighterVilla.id = 'veh_bike_vinewood';
   streetfighterVilla.position.set(53, getTerrainElevation(53, 24) + 0.15, 24);
   streetfighterVilla.heading = -Math.PI / 2;
   streetfighterVilla.group.position.copy(streetfighterVilla.position);
@@ -3494,6 +3503,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 7C: Vinewood 900 Café Scrambler (Parked outside Pacific Breeze Cottage)
   const scramblerCoast = createUpgradedMotorcycleMesh('Vinewood 900 Café Scrambler', 'scrambler', 0xf59e0b);
+  scramblerCoast.id = 'veh_bike_scrambler';
   scramblerCoast.position.set(-44, getTerrainElevation(-44, 47) + 0.15, 47);
   scramblerCoast.heading = Math.PI;
   scramblerCoast.group.position.copy(scramblerCoast.position);
@@ -3503,6 +3513,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 8: Kamov Ka-60 Kasatka Stealth Helicopter - Parked on Safehouse Cliffside Helipad!
   const swiftHelo = createHelicopterMesh('Kamov Ka-60 Kasatka (Safehouse)', 0x0f172a, 0xf59e0b);
+  swiftHelo.id = 'veh_helo_safehouse';
   swiftHelo.position.set(-6, 3.55, 72); // Parked on Safehouse Cliffside Helipad
   swiftHelo.heading = Math.PI; // Pointing South overlooking the ocean
   swiftHelo.group.position.copy(swiftHelo.position);
@@ -3512,6 +3523,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 9: Kamov Ka-60 Kasatka Patrol Helicopter - Parked on Downtown Skyscraper Roof Helipad
   const radarHelo = createHelicopterMesh('Kamov Ka-60 Kasatka (AeroSpace Patrol)', 0x1e3a8a, 0x38bdf8);
+  radarHelo.id = 'veh_helo_downtown';
   radarHelo.position.set(28, 58.7, 20); // Atop the 50m AeroSpace Flight & Radar Center roof
   radarHelo.heading = -Math.PI / 2; // Pointing West overlooking the city
   radarHelo.group.position.copy(radarHelo.position);
@@ -3521,6 +3533,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 9B: Kamov Ka-60 Kasatka Tactical Airbase Chopper - Parked on Mount Chiliad Tactical Airbase Helipad!
   const chiliadHelo = createHelicopterMesh('Kamov Ka-60 Kasatka (Chiliad Airbase)', 0x3f4e3a, 0xfacc15);
+  chiliadHelo.id = 'veh_helo_chiliad';
   chiliadHelo.position.set(124, 3.92, -138);
   chiliadHelo.heading = -Math.PI * 0.25;
   chiliadHelo.group.position.copy(chiliadHelo.position);
@@ -3530,6 +3543,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 9C: Yamaha Raptor 700R Off-Road ATV - Parked at Mount Chiliad Airbase & Stunt Park!
   const raptorChiliad = createYamahaRaptorATVMesh('Yamaha Raptor 700R (Chiliad Trail)');
+  raptorChiliad.id = 'veh_atv_chiliad';
   raptorChiliad.position.set(102, 3.72, -124);
   raptorChiliad.heading = 0; // Facing directly toward the stunt jump ramp & Mount Chiliad!
   raptorChiliad.group.position.copy(raptorChiliad.position);
@@ -3539,6 +3553,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 9D: Yamaha Raptor 700R Off-Road ATV - Parked at Wano Coastal Dojo Trailhead!
   const raptorWano = createYamahaRaptorATVMesh('Yamaha Raptor 700R (Wano Trail)');
+  raptorWano.id = 'veh_atv_wano';
   raptorWano.position.set(66, 4.35, 114);
   raptorWano.heading = -Math.PI * 0.65;
   raptorWano.group.position.copy(raptorWano.position);
@@ -3548,6 +3563,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 10: 2025 BMW M5 Track Edition (Isle of Man Green) - Parked on 100KM Grand Circuit Starting Grid!
   const bmwM5Track = createBMWM5Mesh('2025 BMW M5 Track Edition (100KM Circuit)', 0x047857);
+  bmwM5Track.id = 'veh_m5_track';
   bmwM5Track.position.set(256, getTerrainElevation(256, 16) + 0.25, 16);
   bmwM5Track.heading = Math.PI; // Facing North (-Z) through the Start/Finish Arch
   bmwM5Track.group.position.copy(bmwM5Track.position);
@@ -3557,6 +3573,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 11: Kawasaki Ninja ZX-6R Grand Prix Edition - Parked beside M5 on Starting Grid!
   const ninjaTrack = createUpgradedMotorcycleMesh('Kawasaki Ninja ZX-6R GP (100KM Circuit)', 'zx6r', 0x22c55e);
+  ninjaTrack.id = 'veh_bike_track';
   ninjaTrack.position.set(264, getTerrainElevation(264, 16) + 0.15, 16);
   ninjaTrack.heading = Math.PI;
   ninjaTrack.group.position.copy(ninjaTrack.position);
@@ -3566,6 +3583,7 @@ function buildEnterableInfrastructureBuilding(
 
   // Vehicle 12: Yamaha Raptor 700R Paddock Edition - Parked at 100KM Circuit Paddock!
   const raptorTrack = createYamahaRaptorATVMesh('Yamaha Raptor 700R (Circuit Paddock)');
+  raptorTrack.id = 'veh_atv_track';
   raptorTrack.position.set(248, getTerrainElevation(248, 16) + 0.15, 16);
   raptorTrack.heading = Math.PI;
   raptorTrack.group.position.copy(raptorTrack.position);

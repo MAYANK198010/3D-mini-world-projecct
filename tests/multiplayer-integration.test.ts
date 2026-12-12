@@ -89,19 +89,32 @@ test('Colyseus 0.18 multiplayer integration: health, rooms, sync, private code, 
   assert.ok(Math.abs(aliceSeenByBob!.z - aliceOnServer!.z) < 0.2, 'Bob should receive Alice synced position');
 
   // 6. Anti-cheat proximity check: remote door toggle >8m away must be rejected, skin change syncs cleanly
-  roomA.send(MSG.DOOR_TOGGLE, { doorId: 'door_wano_dojo' });
+  roomA.send(MSG.DOOR_TOGGLE, { doorId: 'door_bank_vault' });
   roomA.send(MSG.SKIN_CHANGE, { skin: 'luffy_wano' });
   await wait(200);
-  assert.equal(roomB.state.doors.get('door_wano_dojo')?.isOpen, false);
+  assert.equal(roomB.state.doors.get('door_bank_vault')?.isOpen, false);
   assert.equal(roomB.state.players.get(roomA.sessionId)?.skin, 'luffy_wano');
 
-  // 7. Vehicle ownership exclusivity (Alice boards nearby Safehouse BMW M5, Bob cannot steal it)
+  // 7. Vehicle ownership exclusivity & live vehicle movement sync (Alice boards & drives Safehouse BMW M5, Bob sees it move & cannot steal it)
   roomA.send(MSG.VEHICLE_ACTION, { action: 'enter', vehicleId: 'veh_m5_safehouse' });
   await wait(200);
   assert.equal(roomA.state.vehicles.get('veh_m5_safehouse')?.driverSessionId, roomA.sessionId);
+  assert.equal(roomB.state.vehicles.get('veh_m5_safehouse')?.driverSessionId, roomA.sessionId);
   roomB.send(MSG.VEHICLE_ACTION, { action: 'enter', vehicleId: 'veh_m5_safehouse' });
   await wait(150);
   assert.equal(roomA.state.vehicles.get('veh_m5_safehouse')?.driverSessionId, roomA.sessionId);
+
+  const carStartZ = roomB.state.vehicles.get('veh_m5_safehouse')?.z ?? 58;
+  for (let seq = 9; seq <= 20; seq++) {
+    roomA.send(MSG.INPUT_BATCH, {
+      protocolVersion: PROTOCOL_VERSION,
+      worldVersion: WORLD_VERSION,
+      inputs: [{ seq, clientTick: seq, moveX: 0, moveZ: 1, yaw: Math.PI, flags: 0 }],
+    });
+  }
+  await wait(350);
+  const carEndZ = roomB.state.vehicles.get('veh_m5_safehouse')?.z ?? 58;
+  assert.ok(Math.abs(carEndZ - carStartZ) > 0.5, `Bob should see Alice's BMW M5 move (start=${carStartZ}, end=${carEndZ})`);
 
   // 8. Host kick removes Bob cleanly
   let bobLeftCode: number | null = null;

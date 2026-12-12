@@ -213,7 +213,7 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     for (const vDef of SERVER_VEHICLE_SPAWNS) {
       const groundY = Math.max(0.2, getTerrainElevation(vDef.x, vDef.z));
       const sim = createInitialSimState(vDef.x, vDef.z, vDef.yaw);
-      sim.y = vDef.type === 'boat' ? 0 : groundY + 0.15;
+      sim.y = vDef.y !== undefined ? vDef.y : vDef.type === 'boat' ? 0.1 : groundY + 0.15;
       sim.vehicleType = vDef.type;
       sim.vehicleId = vDef.id;
       const cx = Math.floor(sim.x / STREAM_CHUNK_SIZE);
@@ -568,12 +568,13 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       if (payload?.action === 'enter') {
         if (rec.sim.vehicleId) return;
         let best: InternalVehicleRecord | null = null;
-        let bestDist = 6.5;
+        let bestDist = Infinity;
         for (const v of this.vehicleRecords.values()) {
           if (v.driverSessionId !== '') continue;
           if (payload.vehicleId && v.id !== payload.vehicleId) continue;
+          const maxEnterDist = v.type === 'boat' ? 10.5 : v.type === 'helicopter' ? 8.5 : 7.5;
           const d = Math.hypot(v.sim.x - rec.sim.x, v.sim.z - rec.sim.z);
-          if (d < bestDist) {
+          if (d <= maxEnterDist && d < bestDist) {
             bestDist = d;
             best = v;
           }
@@ -588,8 +589,25 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
           rec.sim.z = best.sim.z;
           rec.sim.yaw = best.sim.yaw;
           rec.sim.speed = best.sim.speed;
+          rec.sim.poseMode = 'drive';
           rec.schema.inVehicleId = best.id;
           rec.schema.vehicleType = best.type;
+          this.writePlayerSchema(rec);
+          this.writeVehicleSchema(best);
+
+          // Immediately expose active vehicle to nearby clients
+          const subSq = INTEREST_SUBSCRIBE_RADIUS_M * INTEREST_SUBSCRIBE_RADIUS_M;
+          for (const otherClient of this.clients) {
+            if (!otherClient.view) continue;
+            const otherRec = this.playerRecords.get(otherClient.sessionId);
+            if (!otherRec || otherRec.subscribedVehicles.has(best.id)) continue;
+            const dx = best.sim.x - otherRec.sim.x;
+            const dz = best.sim.z - otherRec.sim.z;
+            if (dx * dx + dz * dz <= subSq) {
+              otherClient.view.add(best.schema);
+              otherRec.subscribedVehicles.add(best.id);
+            }
+          }
         }
       }
     });
@@ -650,11 +668,13 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       veh.sim.speed *= 0.4;
       veh.sim.vx = 0;
       veh.sim.vz = 0;
+      this.writeVehicleSchema(veh);
     }
     rec.sim.vehicleId = '';
     rec.sim.vehicleType = 'none';
-    rec.sim.x += Math.cos(rec.sim.yaw) * 2.2;
-    rec.sim.z -= Math.sin(rec.sim.yaw) * 2.2;
+    rec.sim.poseMode = 'idle';
+    rec.sim.x -= Math.cos(rec.sim.yaw) * 2.2;
+    rec.sim.z += Math.sin(rec.sim.yaw) * 2.2;
     rec.sim.y = Math.max(0.2, getTerrainElevation(rec.sim.x, rec.sim.z));
     rec.sim.vx = 0;
     rec.sim.vy = 0;
@@ -662,6 +682,7 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     rec.sim.speed = 0;
     rec.schema.inVehicleId = '';
     rec.schema.vehicleType = 'none';
+    this.writePlayerSchema(rec);
   }
 
   private runSimulationTick(): void {

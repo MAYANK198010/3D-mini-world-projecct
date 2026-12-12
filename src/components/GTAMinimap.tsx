@@ -6,12 +6,21 @@
 import React, { useEffect, useRef } from 'react';
 import { MapBlip, PlayerStats, ControlMode } from '../types';
 
+export interface RadarRemotePlayer {
+  sessionId: string;
+  name: string;
+  x: number;
+  z: number;
+  isHost: boolean;
+}
+
 interface GTAMinimapProps {
   playerX: number;
   playerZ: number;
   playerHeading: number;
   stats: PlayerStats;
   blips: MapBlip[];
+  remotePlayers?: RadarRemotePlayer[];
   customWaypoint: { x: number; z: number } | null;
   onOpenPauseMap: () => void;
   controlMode: ControlMode;
@@ -24,6 +33,7 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
   playerHeading,
   stats,
   blips,
+  remotePlayers = [],
   customWaypoint,
   onOpenPauseMap,
   controlMode,
@@ -223,6 +233,32 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
       ctx.stroke();
     }
 
+    // 4B. Draw Online Multiplayer Peers (bright sky-cyan / gold ringed dots)
+    remotePlayers.forEach(peer => {
+      const dx = peer.x - playerX;
+      const dz = peer.z - playerZ;
+      const rx = dx * Math.cos(-playerHeading) - dz * Math.sin(-playerHeading);
+      const rz = dx * Math.sin(-playerHeading) + dz * Math.cos(-playerHeading);
+      const px = rx * zoom;
+      const pz = rz * zoom;
+      const dist = Math.hypot(px, pz);
+
+      let drawX = center + px;
+      let drawY = center + pz;
+      if (dist > radius - 9) {
+        drawX = center + (px / dist) * (radius - 9);
+        drawY = center + (pz / dist) * (radius - 9);
+      }
+
+      ctx.fillStyle = peer.isHost ? '#fbbf24' : '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(drawX, drawY, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    });
+
     // 5. Player Arrow Blip at exact center (always pointing UP)
     ctx.save();
     ctx.translate(center, center);
@@ -238,7 +274,7 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
     ctx.fill();
     ctx.stroke();
     ctx.restore();
-  }, [playerX, playerZ, playerHeading, stats, blips, customWaypoint]);
+  }, [playerX, playerZ, playerHeading, stats, blips, remotePlayers, customWaypoint]);
 
   const isMobile = controlMode === 'mobile';
   const radarSizeClass = isMobile

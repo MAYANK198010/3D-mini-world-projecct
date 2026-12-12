@@ -59,6 +59,9 @@ export class PlayerController {
   private swimSplashAccum: number = 0;
   private oxygenLevel: number = 100;
   public onCharacterChange?: (skin: CharacterSkinId) => void;
+  public onVehicleStateChange?: (action: 'enter' | 'exit', vehicleId: string) => void;
+  public onDoorToggled?: (doorId: string, isOpen: boolean) => void;
+  public canEnterVehicle?: (vehicleId: string) => boolean;
   private chestGroup: THREE.Group;
   private headGroup: THREE.Group;
   private leftArmGroup: THREE.Group;
@@ -1123,6 +1126,7 @@ export class PlayerController {
     this.nearestDoor.isOpen = !this.nearestDoor.isOpen;
     this.nearestDoor.targetProgress = this.nearestDoor.isOpen ? 1.0 : 0.0;
     gameAudio.playDoorSlam();
+    this.onDoorToggled?.(this.nearestDoor.id, this.nearestDoor.isOpen);
 
     this.stats.nearDoorPrompt = `[E] ${this.nearestDoor.isOpen ? 'CLOSE' : 'OPEN'} ${this.nearestDoor.name.toUpperCase()}`;
   }
@@ -2647,6 +2651,7 @@ export class PlayerController {
         this.activeVehicle.group.rotation.y = this.activeVehicle.heading;
         this.characterGroup.position.copy(this.playerPosition);
       }
+      const exitedVehicleId = this.activeVehicle?.id ?? '';
       this.activeSpinMode = 'none';
       this.driftDirection = 0;
       this.driftDuration = 0;
@@ -2667,12 +2672,18 @@ export class PlayerController {
       // Immediately cut vehicle engine & tire skid sound the instant player exits the vehicle
       gameAudio.stopVehicleEngine();
       gameAudio.playDoorSlam();
+      if (exitedVehicleId) {
+        this.onVehicleStateChange?.('exit', exitedVehicleId);
+      }
     } else {
       // Try to enter closest vehicle (within 8.5m for boat, 6.5m for helicopter, 4.5m for car/bike)
       const maxDist = (this.closestVehicle && this.closestVehicle.type === 'boat')
         ? 8.5
         : (this.closestVehicle && this.closestVehicle.type === 'helicopter' ? 6.5 : 4.5);
       if (this.closestVehicle && this.closestDistance < maxDist) {
+        if (this.canEnterVehicle && !this.canEnterVehicle(this.closestVehicle.id)) {
+          return;
+        }
         this.inVehicle = true;
         this.activeVehicle = this.closestVehicle;
         this.stats.inVehicle = true;
@@ -2681,6 +2692,7 @@ export class PlayerController {
         this.stats.nearVehiclePrompt = null;
         this.manualLookTimer = 0;
         gameAudio.playDoorSlam();
+        this.onVehicleStateChange?.('enter', this.closestVehicle.id);
       }
     }
   }
@@ -2714,6 +2726,10 @@ export class PlayerController {
     if (nearest) {
       const maxDist = nearest.type === 'boat' ? 8.5 : (nearest.type === 'helicopter' ? 6.5 : 4.8);
       if (minDist < maxDist) {
+        if (this.canEnterVehicle && !this.canEnterVehicle(nearest.id)) {
+          this.stats.nearVehiclePrompt = `OCCUPIED · ${nearest.name.toUpperCase()}`;
+          return;
+        }
         const verb = nearest.type === 'helicopter' ? 'FLY' : (nearest.type === 'boat' ? 'PILOT' : (nearest.type === 'bike' || nearest.type === 'atv' ? 'RIDE' : 'DRIVE'));
         this.stats.nearVehiclePrompt = `[F] ${verb} ${nearest.name.toUpperCase()}`;
         return;
@@ -3013,17 +3029,47 @@ export class PlayerController {
   }
 
   /**
-   * Smoothly blends or snaps local position to authoritative server reconciliation state.
+   * Aligns local player position cleanly to the authoritative server spawn slot on room join.
    */
-  public applyServerReconciliation(x: number, y: number, z: number, yaw: number, snap: boolean) {
+  public syncInitialSpawn(x: number, y: number, z: number, yaw: number) {
+    if (this.inVehicle) {
+      this.toggleVehicleEnterExit();
+    }
+    const groundY = this.sampleGroundHeight(x, z);
+    const safeY = Math.max(groundY, y);
+    this.playerPosition.set(x, safeY, z);
+    this.playerHeading = yaw;
+    this.currentSpeed = 0;
+    this.playerVelocity.set(0, 0, 0);
+    this.characterGroup.position.copy(this.playerPosition);
+    this.characterGroup.rotation.y = this.playerHeading;
+    this.snapCameraBehindTarget();
+  }
+
+  /**
+   * Smoothly blends or snaps local position using delta-offset server reconciliation
+   * so RTT latency never pulls the moving player backwards into past coordinates.
+   */
+  public applyServerReconciliation(
+    x: number,
+    y: number,
+    z: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    yaw: number,
+    snap: boolean
+  ) {
     if (this.inVehicle && this.activeVehicle) {
       if (snap) {
         this.activeVehicle.position.set(x, y, z);
         this.activeVehicle.heading = yaw;
       } else {
-        this.activeVehicle.position.x = THREE.MathUtils.lerp(this.activeVehicle.position.x, x, 0.25);
-        this.activeVehicle.position.y = THREE.MathUtils.lerp(this.activeVehicle.position.y, y, 0.25);
-        this.activeVehicle.position.z = THREE.MathUtils.lerp(this.activeVehicle.position.z, z, 0.25);
+        this.activeVehicle.position.x += dx * 0.18;
+        this.activeVehicle.position.z += dz * 0.18;
+        if (this.activeVehicle.type === 'helicopter') {
+          this.activeVehicle.position.y += dy * 0.18;
+        }
       }
       this.activeVehicle.group.position.copy(this.activeVehicle.position);
       this.playerPosition.copy(this.activeVehicle.position);
@@ -3031,12 +3077,16 @@ export class PlayerController {
     }
 
     if (snap) {
-      this.playerPosition.set(x, y, z);
+      const groundY = this.sampleGroundHeight(x, z);
+      this.playerPosition.set(x, Math.max(groundY, y), z);
       this.playerHeading = yaw;
     } else {
-      this.playerPosition.x = THREE.MathUtils.lerp(this.playerPosition.x, x, 0.28);
-      this.playerPosition.y = THREE.MathUtils.lerp(this.playerPosition.y, y, 0.28);
-      this.playerPosition.z = THREE.MathUtils.lerp(this.playerPosition.z, z, 0.28);
+      this.playerPosition.x += dx * 0.22;
+      this.playerPosition.z += dz * 0.22;
+      if (!this.isJumping && !this.isCurrentlySwimming) {
+        const groundY = this.sampleGroundHeight(this.playerPosition.x, this.playerPosition.z);
+        this.playerPosition.y = THREE.MathUtils.lerp(this.playerPosition.y, groundY, 0.35);
+      }
     }
     this.characterGroup.position.copy(this.playerPosition);
   }
