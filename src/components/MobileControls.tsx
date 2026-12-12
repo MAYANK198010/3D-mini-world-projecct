@@ -272,10 +272,10 @@ const SteeringPad: React.FC<SteeringPadProps> = ({ isPortrait, onSteerKeys }) =>
       <div
         role="button"
         aria-label="Steer Left"
-        className={`${btnSize} pointer-events-none rounded-2xl backdrop-blur-md border-2 text-white shadow-2xl transition-transform duration-75 flex flex-col items-center justify-center ${
+        className={`${btnSize} pointer-events-none rounded-2xl border-2 text-white shadow-2xl transition-transform duration-75 flex flex-col items-center justify-center ${
           activeState.left
-            ? 'scale-95 bg-sky-500/85 border-sky-200 shadow-[0_0_22px_rgba(56,189,248,0.6)]'
-            : 'bg-slate-950/65 border-slate-400/50'
+            ? 'scale-95 bg-sky-500/90 border-sky-200 shadow-[0_0_22px_rgba(56,189,248,0.6)]'
+            : 'bg-slate-950/82 border-slate-400/50'
         }`}
       >
         <ChevronLeft className={isPortrait ? 'w-7 h-7 stroke-[2.5]' : 'w-8 h-8 stroke-[2.5]'} />
@@ -285,10 +285,10 @@ const SteeringPad: React.FC<SteeringPadProps> = ({ isPortrait, onSteerKeys }) =>
       <div
         role="button"
         aria-label="Steer Right"
-        className={`${btnSize} pointer-events-none rounded-2xl backdrop-blur-md border-2 text-white shadow-2xl transition-transform duration-75 flex flex-col items-center justify-center ${
+        className={`${btnSize} pointer-events-none rounded-2xl border-2 text-white shadow-2xl transition-transform duration-75 flex flex-col items-center justify-center ${
           activeState.right
-            ? 'scale-95 bg-sky-500/85 border-sky-200 shadow-[0_0_22px_rgba(56,189,248,0.6)]'
-            : 'bg-slate-950/65 border-slate-400/50'
+            ? 'scale-95 bg-sky-500/90 border-sky-200 shadow-[0_0_22px_rgba(56,189,248,0.6)]'
+            : 'bg-slate-950/82 border-slate-400/50'
         }`}
       >
         <ChevronRight className={isPortrait ? 'w-7 h-7 stroke-[2.5]' : 'w-8 h-8 stroke-[2.5]'} />
@@ -400,10 +400,10 @@ const VirtualJoystick: React.FC<VirtualJoystickProps> = ({ label, compact, onCha
         onLostPointerCapture={() => release()}
         className={`relative ${
           compact ? 'w-[112px] h-[112px]' : 'w-[124px] h-[124px]'
-        } rounded-full touch-none select-none [-webkit-touch-callout:none] flex items-center justify-center backdrop-blur-md transition-colors ${
+        } rounded-full touch-none select-none [-webkit-touch-callout:none] flex items-center justify-center transition-colors ${
           knob.active
-            ? 'bg-slate-900/65 border-2 border-emerald-400/75 shadow-[0_0_24px_rgba(16,185,129,0.28)]'
-            : 'bg-slate-950/55 border-2 border-slate-400/45'
+            ? 'bg-slate-900/82 border-2 border-emerald-400/75 shadow-[0_0_24px_rgba(16,185,129,0.28)]'
+            : 'bg-slate-950/76 border-2 border-slate-400/45'
         }`}
       >
         <span className="absolute top-1.5 text-[9px] font-bold text-white/35">▲</span>
@@ -552,7 +552,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 }}
                 className={`touch-none select-none ${
                   isPortrait ? 'w-12 h-10' : 'w-14 h-11'
-                } rounded-2xl bg-slate-950/75 active:scale-95 active:bg-amber-500/30 backdrop-blur-md border border-slate-400/40 text-amber-400 flex items-center justify-center shadow-lg transition-transform duration-75`}
+                } rounded-2xl bg-slate-950/85 active:scale-95 active:bg-amber-500/30 border border-slate-400/40 text-amber-400 flex items-center justify-center shadow-lg transition-transform duration-75`}
               >
                 <Volume2 className="w-5 h-5" />
               </button>
@@ -583,7 +583,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                   onHoldChange={(active) => onKeyChange('Space', active)}
                   className={`${
                     isPortrait ? 'w-[68px] h-10' : 'w-[78px] h-11'
-                  } rounded-2xl bg-slate-950/75 backdrop-blur-md border border-slate-400/40 text-white font-black shadow-lg`}
+                  } rounded-2xl bg-slate-950/85 border border-slate-400/40 text-white font-black shadow-lg`}
                   activeClassName="!bg-orange-500 !border-white shadow-[0_0_18px_rgba(249,115,22,0.65)]"
                 >
                   <span className="text-[11px] font-black tracking-wider uppercase">DRIFT</span>
@@ -730,10 +730,10 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 }}
                 className={`touch-none select-none ${
                   isPortrait ? 'w-[54px] h-[54px]' : 'w-[62px] h-[62px]'
-                } rounded-full backdrop-blur-md border-2 font-black text-[10px] tracking-wider uppercase flex flex-col items-center justify-center shadow-xl active:scale-95 transition-colors ${
+                } rounded-full border-2 font-black text-[10px] tracking-wider uppercase flex flex-col items-center justify-center shadow-xl active:scale-95 transition-colors ${
                   sprintLocked
                     ? 'bg-cyan-400 border-white text-slate-950 shadow-[0_0_20px_rgba(34,211,238,0.65)]'
-                    : 'bg-slate-950/70 border-cyan-400/50 text-cyan-200'
+                    : 'bg-slate-950/85 border-cyan-400/50 text-cyan-200'
                 }`}
               >
                 <Zap className="w-4 h-4" />
@@ -821,10 +821,10 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                 }}
                 className={`touch-none select-none ${
                   isPortrait ? 'w-[54px] h-[54px]' : 'w-[62px] h-[62px]'
-                } rounded-full backdrop-blur-md border-2 font-black text-[10px] tracking-wider uppercase flex flex-col items-center justify-center shadow-xl active:scale-95 transition-colors ${
+                } rounded-full border-2 font-black text-[10px] tracking-wider uppercase flex flex-col items-center justify-center shadow-xl active:scale-95 transition-colors ${
                   sprintLocked
                     ? 'bg-amber-400 border-white text-slate-950 shadow-[0_0_20px_rgba(251,191,36,0.55)]'
-                    : 'bg-slate-950/70 border-slate-400/50 text-white'
+                    : 'bg-slate-950/85 border-slate-400/50 text-white'
                 }`}
               >
                 <Zap className="w-4 h-4" />

@@ -4,7 +4,7 @@
  */
 
 import React from 'react';
-import { PlayerStats, ControlMode, CharacterSkinId } from '../types';
+import { PlayerStats, ControlMode, CharacterSkinId, GraphicsQuality } from '../types';
 import { CHARACTER_ROSTER } from '../game/characterAssets';
 import {
   Star,
@@ -21,6 +21,7 @@ import {
   Camera,
   User,
   Waves,
+  Gauge,
 } from 'lucide-react';
 
 interface GTAHudProps {
@@ -30,6 +31,8 @@ interface GTAHudProps {
   detectedPlatform: ControlMode;
   isPortrait: boolean;
   activeCharacter: CharacterSkinId;
+  graphicsQuality: GraphicsQuality;
+  onCycleGraphicsQuality: () => void;
   onCycleCharacter: () => void;
   onChangeControlMode: (mode: ControlMode) => void;
   onToggleMute: () => void;
@@ -48,6 +51,8 @@ export const GTAHud: React.FC<GTAHudProps> = ({
   detectedPlatform,
   isPortrait,
   activeCharacter,
+  graphicsQuality,
+  onCycleGraphicsQuality,
   onCycleCharacter,
   onChangeControlMode,
   onToggleMute,
@@ -60,6 +65,17 @@ export const GTAHud: React.FC<GTAHudProps> = ({
 }) => {
   const isMobile = controlMode === 'mobile';
   const activeHeroMeta = CHARACTER_ROSTER.find((c) => c.id === activeCharacter) ?? CHARACTER_ROSTER[0];
+  const qualityShort = graphicsQuality === 'low' ? 'LOW' : graphicsQuality === 'medium' ? 'MED' : 'HIGH';
+  const bikeShortLabel = stats.vehicleName?.toLowerCase().includes('scrambler')
+    ? 'CAFÉ 900'
+    : stats.vehicleName?.toLowerCase().includes('z-h2')
+    ? 'Z-H2 NAKED'
+    : 'NINJA ZX-6R';
+  const bikeFullLabel = stats.vehicleName?.toLowerCase().includes('scrambler')
+    ? 'VINEWOOD 900 SCRAMBLER'
+    : stats.vehicleName?.toLowerCase().includes('z-h2')
+    ? 'KAWASAKI Z-H2 STREETFIGHTER'
+    : 'KAWASAKI NINJA ZX-6R';
 
   return (
     <div
@@ -104,7 +120,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                 type="button"
                 data-touch-control="true"
                 onClick={onCycleTimeOfDay}
-                className="pointer-events-auto bg-slate-950/75 hover:bg-slate-900/90 backdrop-blur-md border border-white/15 rounded-xl px-4 py-1.5 flex items-center gap-2 shadow-xl cursor-pointer transition-colors"
+                className="pointer-events-auto bg-slate-950/88 hover:bg-slate-900 border border-white/15 rounded-xl px-4 py-1.5 flex items-center gap-2 shadow-xl cursor-pointer transition-colors"
                 title="Tap to switch Dawn / Day / Sunset / Night"
               >
                 <span className="text-emerald-400 font-mono font-bold text-xs tracking-wider">
@@ -117,9 +133,9 @@ export const GTAHud: React.FC<GTAHudProps> = ({
               </button>
             )}
 
-            {/* Frosted Speedometer + Vehicle / RPM Bar */}
+            {/* Speedometer + Vehicle / RPM Bar */}
             {stats.inVehicle && (
-              <div className="bg-slate-950/75 backdrop-blur-md border border-white/15 rounded-2xl px-4 py-1.5 flex items-center gap-3 shadow-2xl">
+              <div className="bg-slate-950/90 border border-white/15 rounded-2xl px-4 py-1.5 flex items-center gap-3 shadow-2xl">
                 <div className="flex items-baseline gap-1.5">
                   <span className="text-white font-mono font-black text-2xl tabular-nums leading-none">
                     {stats.vehicleType === 'boat'
@@ -140,7 +156,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                       : stats.vehicleType === 'boat'
                       ? `YACHT · ${stats.gear ?? 'FWD'}`
                       : stats.vehicleType === 'bike'
-                      ? `NINJA S2R - G${stats.gear ?? '1'}`
+                      ? `${bikeShortLabel} - G${stats.gear ?? '1'}`
                       : stats.vehicleType === 'atv'
                       ? `RAPTOR ATV - G${stats.gear ?? '1'}`
                       : `BMW M5 - G${stats.gear ?? '1'}`}
@@ -175,7 +191,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
 
             {/* Mobile Sea Swimming / Diving Telemetry Pill */}
             {!stats.inVehicle && stats.isSwimming && (
-              <div className="bg-slate-950/80 backdrop-blur-md border border-cyan-400/40 rounded-2xl px-3.5 py-1.5 flex items-center gap-3 shadow-2xl">
+              <div className="bg-slate-950/90 border border-cyan-400/40 rounded-2xl px-3.5 py-1.5 flex items-center gap-3 shadow-2xl">
                 <div className="flex items-center gap-1.5">
                   <Waves className="w-4 h-4 text-cyan-400" />
                   <span className="text-[10px] font-black uppercase tracking-wider text-cyan-300 whitespace-nowrap">
@@ -256,17 +272,27 @@ export const GTAHud: React.FC<GTAHudProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeControlMode('pc')}
-                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center shadow-lg active:scale-95 transition-transform cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 flex items-center justify-center shadow-lg active:scale-95 transition-transform cursor-pointer"
                 title={`Detected: ${detectedPlatform.toUpperCase()} — Tap to switch to PC controls`}
               >
                 <Smartphone className="w-4 h-4 text-emerald-400" />
+              </button>
+
+              {/* Graphics Quality Preset Toggle (LOW / MED / HIGH) */}
+              <button
+                type="button"
+                onClick={onCycleGraphicsQuality}
+                className="h-9 px-2 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-[10px] font-black tracking-wider text-sky-300 shadow-lg active:scale-95 transition-transform cursor-pointer"
+                title={`Graphics Quality: ${graphicsQuality.toUpperCase()} — Tap to switch LOW / MED / HIGH`}
+              >
+                {qualityShort}
               </button>
 
               {/* Mute Icon Button */}
               <button
                 type="button"
                 onClick={onToggleMute}
-                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center shadow-lg active:scale-95 transition-transform cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 flex items-center justify-center shadow-lg active:scale-95 transition-transform cursor-pointer"
                 title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
               >
                 {isMuted ? (
@@ -280,7 +306,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
               <button
                 type="button"
                 onClick={onCycleCamera}
-                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
                 title="Cycle Camera View"
               >
                 <Camera className="w-4 h-4" />
@@ -290,7 +316,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
               <button
                 type="button"
                 onClick={onCycleCharacter}
-                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
                 title={`Hero: ${activeHeroMeta.name} — Tap to switch character`}
               >
                 <User className="w-4 h-4" style={{ color: activeHeroMeta.accentColor }} />
@@ -300,7 +326,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
               <button
                 type="button"
                 onClick={onOpenPauseMap}
-                className="w-9 h-9 rounded-xl bg-slate-950/75 hover:bg-slate-900 backdrop-blur-md border border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
+                className="w-9 h-9 rounded-xl bg-slate-950/88 hover:bg-slate-900 border border-white/15 flex items-center justify-center text-white shadow-lg active:scale-95 transition-transform cursor-pointer"
                 title="Open World GPS Map"
               >
                 <MapIcon className="w-4 h-4" />
@@ -334,7 +360,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                 <button
                   type="button"
                   onClick={onCycleTimeOfDay}
-                  className="bg-slate-950/75 backdrop-blur-md border border-white/15 rounded-lg px-2 py-0.5 flex items-center gap-1.5 text-[10px] font-mono font-bold shadow cursor-pointer"
+                  className="bg-slate-950/88 border border-white/15 rounded-lg px-2 py-0.5 flex items-center gap-1.5 text-[10px] font-mono font-bold shadow cursor-pointer"
                 >
                   <span className="text-emerald-400">{stats.clockTime ?? '18:39'}</span>
                   <span className="text-slate-500">·</span>
@@ -421,7 +447,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
               <button
                 type="button"
                 onClick={() => onChangeControlMode('mobile')}
-                className="h-8 px-2.5 rounded bg-black/75 border border-slate-700 text-[10px] font-bold text-slate-200 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
+                className="h-8 px-2.5 rounded bg-black/85 border border-slate-700 text-[10px] font-bold text-slate-200 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
                 title={`Detected: ${detectedPlatform.toUpperCase()} — Click to preview Mobile Touch controls`}
               >
                 <Monitor className="w-3.5 h-3.5 text-sky-400" />
@@ -430,8 +456,18 @@ export const GTAHud: React.FC<GTAHudProps> = ({
 
               <button
                 type="button"
+                onClick={onCycleGraphicsQuality}
+                className="h-8 px-2.5 rounded bg-black/85 border border-slate-700 text-[10px] font-bold text-sky-300 hover:text-white transition-colors flex items-center gap-1 cursor-pointer"
+                title={`Graphics Quality: ${graphicsQuality.toUpperCase()} — Click to switch LOW / MED / HIGH for smoother FPS`}
+              >
+                <Gauge className="w-3.5 h-3.5 text-sky-400" />
+                <span>GFX: {qualityShort}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={onToggleMute}
-                className="h-8 w-8 rounded bg-black/75 border border-slate-800 text-slate-300 hover:text-white transition-colors flex items-center justify-center cursor-pointer"
+                className="h-8 w-8 rounded bg-black/85 border border-slate-800 text-slate-300 hover:text-white transition-colors flex items-center justify-center cursor-pointer"
                 title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
               >
                 {isMuted ? <VolumeX className="w-3.5 h-3.5 text-rose-400" /> : <Volume2 className="w-3.5 h-3.5 text-emerald-400" />}
@@ -495,7 +531,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
 
           {/* Sea Swimming & Underwater Diving Telemetry (Bottom Right on PC) */}
           {stats.isSwimming && !stats.inVehicle && (
-            <div className="fixed bottom-6 right-6 pointer-events-none z-30 bg-black/85 border border-cyan-500/45 rounded-xl p-3 shadow-2xl flex flex-col gap-2 min-w-[205px] backdrop-blur-md">
+            <div className="fixed bottom-6 right-6 pointer-events-none z-30 bg-black/90 border border-cyan-500/45 rounded-xl p-3 shadow-2xl flex flex-col gap-2 min-w-[205px]">
               <div className="flex items-center justify-between gap-3">
                 <span className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-widest text-cyan-400">
                   <Waves className="w-3.5 h-3.5" />
@@ -575,7 +611,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
               )}
 
               {/* Telemetry Dashboard */}
-              <div className="bg-black/85 border border-slate-800/90 rounded-xl p-3 shadow-2xl flex flex-col items-end gap-2 min-w-[210px] backdrop-blur-md">
+              <div className="bg-black/90 border border-slate-800/90 rounded-xl p-3 shadow-2xl flex flex-col items-end gap-2 min-w-[210px]">
                 <div className="flex items-baseline justify-between w-full">
                   <span
                     className={`text-[10px] font-black uppercase tracking-widest ${
@@ -597,7 +633,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                       : stats.vehicleType === 'boat'
                       ? 'SOVEREIGN 50 SUPERYACHT'
                       : stats.vehicleType === 'bike'
-                      ? 'NINJA S2R SUPERBIKE'
+                      ? bikeFullLabel
                       : stats.vehicleType === 'atv'
                       ? 'YAMAHA RAPTOR 700R ATV'
                       : stats.vehicleType === 'rover'
@@ -791,7 +827,7 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                       : stats.vehicleType === 'boat'
                       ? 'SUPERYACHT'
                       : stats.vehicleType === 'bike'
-                      ? 'NINJA S2R'
+                      ? bikeShortLabel
                       : stats.vehicleType === 'atv'
                       ? 'RAPTOR 700R ATV'
                       : '2025 BMW M5'}

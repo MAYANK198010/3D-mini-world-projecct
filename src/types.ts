@@ -7,6 +7,8 @@ export type GameMode = 'title' | 'playing' | 'map' | 'paused';
 
 export type ControlMode = 'pc' | 'mobile';
 
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+
 export type CharacterSkinId = 'luffy' | 'luffy_wano' | 'maxim' | 'soldier' | 'classic';
 
 export interface DeviceEnvironment {
@@ -27,6 +29,7 @@ export interface PlayerStats {
   speedKmh: number;
   inVehicle: boolean;
   vehicleType: 'car' | 'rover' | 'bike' | 'atv' | 'boat' | 'helicopter' | 'none';
+  vehicleName?: string;
   activeCharacter?: CharacterSkinId;
   nearDoorPrompt?: string | null;
   nearVehiclePrompt?: string | null;

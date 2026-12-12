@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { buildGTAWorld, WorldProps, getWaveHeight } from './worldGenerator';
 import { PlayerController } from './playerController';
-import { PlayerStats, GameMode, ControlMode } from '../types';
+import { PlayerStats, GameMode, ControlMode, GraphicsQuality } from '../types';
 import { ParticleSystem } from './particles';
 import { gameAudio } from '../audio/soundEngine';
 import { detectDeviceEnvironment } from '../utils/deviceDetector';
@@ -193,6 +193,11 @@ export class GTAScene {
   private isSoftwareGl: boolean;
   private isMobileDevice: boolean;
   public controlMode: ControlMode = 'pc';
+  public graphicsQuality: GraphicsQuality = 'medium';
+  private adaptivePixelScale: number = 1.0;
+  private emaFrameDt: number = 0.016;
+  private slowFrameStreak: number = 0;
+  private renderFrameCounter: number = 0;
 
   // Game Systems
   public world: WorldProps;
@@ -259,28 +264,31 @@ export class GTAScene {
       return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
     })();
 
-    // Detect PC vs Mobile hardware environment for GPU optimization
+    // Detect PC vs Mobile & Low-Configuration Hardware for automatic smooth framerate
     const initialEnv = detectDeviceEnvironment();
     this.isMobileDevice = initialEnv.detectedPlatform === 'mobile';
     this.controlMode = initialEnv.detectedPlatform;
+    const cpuCores = typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 4) : 4;
+    const devMem = typeof navigator !== 'undefined'
+      ? ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8)
+      : 8;
+    const isLowConfigDevice =
+      this.isSoftwareGl || initialEnv.isLowPowerMobile || cpuCores <= 4 || devMem <= 4;
+    this.graphicsQuality = isLowConfigDevice
+      ? 'low'
+      : (this.isMobileDevice || cpuCores <= 6 ? 'medium' : 'high');
 
-    // 1. Renderer Setup (Adaptive pixel ratio & AA cap for smooth 60 FPS on both Mobile & PC GPUs)
+    // 1. Renderer Setup (Adaptive pixel ratio & AA cap for smooth FPS on low-config, mobile & PC GPUs)
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl && !this.isMobileDevice,
+      antialias: this.graphicsQuality === 'high' && !this.isSoftwareGl && !this.isMobileDevice,
       powerPreference: 'high-performance',
       alpha: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.14;
-    const maxPixelRatio = this.isSoftwareGl
-      ? 1
-      : this.isMobileDevice
-      ? Math.min(window.devicePixelRatio, 1.15)
-      : Math.min(window.devicePixelRatio, 1.5);
-    this.renderer.setPixelRatio(maxPixelRatio);
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = this.isMobileDevice ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.graphicsQuality !== 'low';
+    this.renderer.shadowMap.type = this.graphicsQuality === 'high' ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     container.appendChild(this.renderer.domElement);
 
@@ -480,6 +488,9 @@ export class GTAScene {
     this.player.syncClockFromCycle(this.timeCycle);
     this.scene.add(this.player.characterGroup);
 
+    // Apply initial Graphics Quality Preset (pixel ratio, shadows, far plane)
+    this.setGraphicsQuality(this.graphicsQuality);
+
     // 11. Event Listeners & Loop
     window.addEventListener('resize', this.onResize);
     window.addEventListener('orientationchange', this.onResize);
@@ -505,6 +516,56 @@ export class GTAScene {
     if (mode === 'mobile') {
       this.player.exitPointerLock();
     }
+  }
+
+  private getTargetPixelRatio(quality: GraphicsQuality): number {
+    const dpr = Math.max(1, window.devicePixelRatio || 1);
+    if (this.isSoftwareGl) return 0.85;
+    if (quality === 'low') return Math.min(dpr, 0.9) * this.adaptivePixelScale;
+    if (quality === 'medium') return Math.min(dpr, 1.2) * this.adaptivePixelScale;
+    return Math.min(dpr, 1.5) * this.adaptivePixelScale;
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality) {
+    this.graphicsQuality = quality;
+    this.adaptivePixelScale = 1.0;
+    this.slowFrameStreak = 0;
+
+    this.renderer.setPixelRatio(Math.max(0.65, this.getTargetPixelRatio(quality)));
+
+    const enableShadows = !this.isSoftwareGl && quality !== 'low';
+    this.renderer.shadowMap.enabled = enableShadows;
+    this.sunLight.castShadow = enableShadows;
+    if (enableShadows) {
+      const shadowSize = quality === 'high' ? 1024 : 512;
+      const shadowSpan = quality === 'high' ? 55 : 38;
+      if (this.sunLight.shadow.mapSize.width !== shadowSize) {
+        this.sunLight.shadow.mapSize.width = shadowSize;
+        this.sunLight.shadow.mapSize.height = shadowSize;
+        this.sunLight.shadow.map?.dispose();
+        this.sunLight.shadow.map = null;
+      }
+      this.sunLight.shadow.camera.left = -shadowSpan;
+      this.sunLight.shadow.camera.right = shadowSpan;
+      this.sunLight.shadow.camera.top = shadowSpan;
+      this.sunLight.shadow.camera.bottom = -shadowSpan;
+      this.sunLight.shadow.camera.far = quality === 'high' ? 280 : 210;
+      this.sunLight.shadow.camera.updateProjectionMatrix();
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+
+    const targetFar = quality === 'low' ? 880 : quality === 'medium' ? 1050 : 1250;
+    if (this.camera.far !== targetFar) {
+      this.camera.far = targetFar;
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  public cycleGraphicsQuality(): GraphicsQuality {
+    const order: GraphicsQuality[] = ['low', 'medium', 'high'];
+    const next = order[(order.indexOf(this.graphicsQuality) + 1) % order.length];
+    this.setGraphicsQuality(next);
+    return next;
   }
 
   public setGameMode(mode: GameMode) {
@@ -579,13 +640,29 @@ export class GTAScene {
       const rawDt = this.clock.getDelta();
       // Cap delta time to prevent physics jumps on backgrounding or lag spikes
       const delta = Math.min(rawDt, 0.05);
+      this.renderFrameCounter++;
+
+      // Gentle Adaptive FPS Governor: automatically scales internal resolution slightly if a low-spec GPU drops below ~27 FPS
+      if (!this.isSoftwareGl && rawDt > 0.001 && rawDt < 0.25) {
+        this.emaFrameDt = this.emaFrameDt * 0.94 + rawDt * 0.06;
+        if (this.emaFrameDt > 0.037) {
+          this.slowFrameStreak++;
+          if (this.slowFrameStreak > 110 && this.adaptivePixelScale > 0.7) {
+            this.adaptivePixelScale = Math.max(0.7, this.adaptivePixelScale - 0.12);
+            this.renderer.setPixelRatio(Math.max(0.65, this.getTargetPixelRatio(this.graphicsQuality)));
+            this.slowFrameStreak = 0;
+          }
+        } else {
+          this.slowFrameStreak = Math.max(0, this.slowFrameStreak - 2);
+        }
+      }
 
       if (this.gameMode === 'playing') {
         this.player.update(delta, this.world.vehicles, this.world.doors);
 
-        // Throttle React HUD/Minimap updates (slightly lighter on mobile for locked 60 FPS)
+        // Throttle React HUD/Minimap updates (slightly lighter on mobile/low-config for locked smooth FPS)
         this.hudSyncAccum += delta;
-        const hudInterval = this.isMobileDevice ? 0.11 : 0.08;
+        const hudInterval = this.graphicsQuality === 'low' || this.isMobileDevice ? 0.12 : 0.08;
         if (this.hudSyncAccum >= hudInterval && this.onStatsUpdate) {
           this.hudSyncAccum = 0;
           this.onStatsUpdate({ ...this.player.stats });
@@ -600,11 +677,13 @@ export class GTAScene {
         this.camera.lookAt(14, 3.5, 62);
       }
 
-      // Update dynamic GPU ocean waves, swimming fish & living world 3D characters
+      // Update dynamic GPU ocean waves, swimming fish & living world 3D characters (LOD-throttled on low-config devices)
       const elapsedTime = this.clock.getElapsedTime();
       this.world.updateWaves?.(elapsedTime, delta);
-      this.world.updateFish?.(elapsedTime, delta);
-      this.world.updateNPCs?.(elapsedTime, delta, this.player.playerPosition);
+      if (this.graphicsQuality !== 'low' || (this.renderFrameCounter & 1) === 0) {
+        this.world.updateFish?.(elapsedTime, this.graphicsQuality === 'low' ? delta * 2 : delta);
+      }
+      this.world.updateNPCs?.(elapsedTime, delta, this.player.playerPosition, this.graphicsQuality);
 
       // Update realistic diurnal sky, stars, fog, sea reflections & vehicle headlight
       this.updateAtmosphere(delta, elapsedTime);

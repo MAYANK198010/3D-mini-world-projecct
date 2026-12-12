@@ -12,6 +12,7 @@ import {
   applyCharacterPose,
   createCharacterShadowDisc,
 } from './characterAssets';
+import { GraphicsQuality } from '../types';
 
 export type NPCJobType = 'walk' | 'run' | 'sit' | 'work' | 'observe';
 
@@ -161,7 +162,7 @@ function buildBenchWithSeats(
 }
 
 export interface NPCWorkSystemResult {
-  update: (time: number, delta: number, playerPos: THREE.Vector3) => void;
+  update: (time: number, delta: number, playerPos: THREE.Vector3, quality?: GraphicsQuality) => void;
 }
 
 /**
@@ -597,9 +598,18 @@ export function buildNPCWorkSystem(
       });
   });
 
-  // 4. Per-Frame Autonomous NPC Routine, Locomotion & Biomechanical Gait Update
-  const update = (time: number, delta: number, playerPos: THREE.Vector3) => {
-    const dt = Math.min(delta, 0.05);
+  // 4. Per-Frame Autonomous NPC Routine, Locomotion & Biomechanical Gait Update (Quality-Aware LOD)
+  let lodFrame = 0;
+  const update = (
+    time: number,
+    delta: number,
+    playerPos: THREE.Vector3,
+    quality: GraphicsQuality = 'medium'
+  ) => {
+    lodFrame++;
+    const baseDt = Math.min(delta, 0.05);
+    const maxCullSq = quality === 'low' ? 9025 : quality === 'medium' ? 18225 : 28900; // 95m / 135m / 170m
+    const halfRateSq = quality === 'low' ? 1156 : quality === 'medium' ? 3025 : 999999; // 34m / 55m
 
     for (let i = 0; i < npcs.length; i++) {
       const npc = npcs[i];
@@ -610,8 +620,19 @@ export function buildNPCWorkSystem(
       const dzP = playerPos.z - npc.position.z;
       const distPlayerSq = dxP * dxP + dzP * dzP;
 
-      // Distance culling for rock-solid 60 FPS across the entire 116km map
-      if (distPlayerSq > 28900) continue; // > 170m away
+      // Distance culling & visibility toggle for rock-solid FPS on low-config devices
+      if (distPlayerSq > maxCullSq) {
+        npc.group.visible = false;
+        continue;
+      }
+      npc.group.visible = true;
+
+      // Half-rate staggered update for mid-distance NPCs on low/medium quality
+      let dt = baseDt;
+      if (distPlayerSq > halfRateSq) {
+        if (((lodFrame + i) & 1) === 1) continue;
+        dt = Math.min(baseDt * 2, 0.08);
+      }
 
       let poseMode: CharacterPoseMode = 'idle';
       let lookYaw = 0;

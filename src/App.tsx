@@ -10,7 +10,7 @@ import { GTAMinimap } from './components/GTAMinimap';
 import { GTAPauseMap } from './components/GTAPauseMap';
 import { GTAHud } from './components/GTAHud';
 import { MobileControls } from './components/MobileControls';
-import { GameMode, PlayerStats, MapBlip, CharacterSkinId } from './types';
+import { GameMode, PlayerStats, MapBlip, CharacterSkinId, GraphicsQuality } from './types';
 import { gameAudio } from './audio/soundEngine';
 import { useDevicePlatform } from './utils/deviceDetector';
 
@@ -44,6 +44,7 @@ export default function App() {
   const [customWaypoint, setCustomWaypoint] = useState<{ x: number; z: number } | null>(null);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [activeCharacter, setActiveCharacter] = useState<CharacterSkinId>('luffy');
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>('medium');
 
   // Initialize Three.js GTA Engine
   useEffect(() => {
@@ -54,6 +55,7 @@ export default function App() {
 
     setBlips(gta.world.blips);
     setActiveCharacter(gta.player.activeCharacter);
+    setGraphicsQuality(gta.graphicsQuality);
     gta.player.onCharacterChange = (skin) => {
       setActiveCharacter(skin);
     };
@@ -189,6 +191,11 @@ export default function App() {
     if (next) setActiveCharacter(next);
   }, []);
 
+  const handleCycleGraphicsQuality = useCallback(() => {
+    const next = gtaSceneRef.current?.cycleGraphicsQuality();
+    if (next) setGraphicsQuality(next);
+  }, []);
+
   return (
     <div className="relative w-screen h-[100dvh] overflow-hidden bg-slate-950 font-sans select-none">
       {/* 3D WebGL Canvas Viewport */}
@@ -216,6 +223,8 @@ export default function App() {
             detectedPlatform={env.detectedPlatform}
             isPortrait={env.isPortrait}
             activeCharacter={activeCharacter}
+            graphicsQuality={graphicsQuality}
+            onCycleGraphicsQuality={handleCycleGraphicsQuality}
             onCycleCharacter={handleCycleCharacter}
             onChangeControlMode={setControlMode}
             onToggleMute={handleToggleMute}

@@ -64,7 +64,7 @@
         1.4619810581207275
       ],
       "min": [
-        -0.8395462036132813,
+        -0.8395462036132812,
         -0.055832840502262115,
         1.3747769594192505
       ],
@@ -190,7 +190,7 @@
       "max": [
         0.9990151524543762,
         0.9983490109443665,
-        0.9990005493164063
+        0.9990005493164062
       ],
       "min": [
         -0.9990160465240479,
@@ -227,7 +227,7 @@
       "componentType": 5126,
       "count": 1253,
       "max": [
-        0.25500530004501343,
+        0.2550053000450134,
         0.1859028935432434,
         1.063161015510559
       ],
@@ -748,13 +748,13 @@
       "componentType": 5126,
       "count": 5753,
       "max": [
-        1.0,
-        1.0,
+        1,
+        1,
         0.9992853999137878
       ],
       "min": [
         -0.9999736547470093,
-        -1.0,
+        -1,
         -0.9999867081642151
       ],
       "type": "VEC3"
@@ -821,7 +821,7 @@
       "componentType": 5126,
       "count": 224,
       "max": [
-        1.0,
+        1,
         0.21630859375
       ],
       "min": [
@@ -960,7 +960,7 @@
         1.4571369886398315
       ],
       "min": [
-        -0.8395462036132813,
+        -0.8395462036132812,
         -0.055832840502262115,
         1.3747769594192505
       ],
@@ -1086,7 +1086,7 @@
       "max": [
         0.9990156888961792,
         0.998350977897644,
-        0.9990005493164063
+        0.9990005493164062
       ],
       "min": [
         -0.9990156888961792,
@@ -1662,12 +1662,6 @@
       "uri": "scene.bin"
     }
   ],
-  "extensionsRequired": [
-    "KHR_materials_pbrSpecularGlossiness"
-  ],
-  "extensionsUsed": [
-    "KHR_materials_pbrSpecularGlossiness"
-  ],
   "images": [
     {
       "uri": "textures/24_ArmsArm_Left_0.1_0_0_diffuse.png"
@@ -1697,670 +1691,496 @@
   "materials": [
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 0
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_ArmsArm_Left_0.1_0_0"
+      "name": "24_ArmsArm_Left_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 0
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_ArmsArm_Right_0.1_0_0"
+      "name": "24_ArmsArm_Right_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 1
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_EyesEyes_0.1_0_0"
+      "name": "24_EyesEyes_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 1
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 1
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_FacesFace.Face_0.1_0_0"
+      "name": "24_FacesFace.Face_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 1
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 2
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Lower_Body.Kimono_Lower_0.1_0_0"
+      "name": "24_Lower_Body.Kimono_Lower_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 2
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 2
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Lower_Body.Kimono_Torso_0.1_0_0"
+      "name": "24_Lower_Body.Kimono_Torso_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 2
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 0
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Lower_Body.LegL_0.1_0_0"
+      "name": "24_Lower_Body.LegL_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 0
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Lower_Body.LegR_0.1_0_0"
+      "name": "24_Lower_Body.LegR_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 3
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Lower_Body.SandalL_0.2_0_0"
+      "name": "24_Lower_Body.SandalL_0.2_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 3
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 3
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Lower_Body.SandalR2_0.2_0_0"
+      "name": "24_Lower_Body.SandalR2_0.2_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 3
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 3
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Lower_Body.SandalR_0.2_0_0"
+      "name": "24_Lower_Body.SandalR_0.2_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 3
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 0
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Lower_Body.Torso_0.1_0_0"
+      "name": "24_Lower_Body.Torso_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 2
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Straw_Hat.HairWrap_0.2_0_0"
+      "name": "24_Straw_Hat.HairWrap_0.2_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 2
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 4
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Straw_Hat.Hair_0.2_0_0"
+      "name": "24_Straw_Hat.Hair_0.2_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 4
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 3
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_StrawHat_Back.HatRope_0.2_0_0"
+      "name": "24_StrawHat_Back.HatRope_0.2_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 3
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.72
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 3
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_StrawHat_Back.Hat_0.2_0_0"
+      "name": "24_StrawHat_Back.Hat_0.2_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 3
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.72
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 1
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Teeth.Teeth_0.1_0_0"
+      "name": "24_Teeth.Teeth_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 1
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 0
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_-ArmsArm_Right_Hawk_Rifle_0.1_0_0"
+      "name": "24_-ArmsArm_Right_Hawk_Rifle_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 1
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_-EyesEyes_Mad_0.1_0_0"
+      "name": "24_-EyesEyes_Mad_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 1
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 1
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_-FacesFace_Sad.Face_Sad_0.1_0_0"
+      "name": "24_-FacesFace_Sad.Face_Sad_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 1
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 1
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_-Teeth.TeethBroken_0.1_0_0"
+      "name": "24_-Teeth.TeethBroken_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 1
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 2
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Katana_Kimono_Wrap__0.2_0_0"
+      "name": "24_Katana_Kimono_Wrap__0.2_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 2
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.72,
+        "roughnessFactor": 0.28
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 2
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Katana_0.2_0_0"
+      "name": "24_Katana_0.2_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 2
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.72,
+        "roughnessFactor": 0.28
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 2
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Kimono_Wrap_0.3_0_0"
+      "name": "24_Kimono_Wrap_0.3_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 2
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.72
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 2
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Sleeve_Left_0.1_0_0"
+      "name": "24_Sleeve_Left_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 2
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.72
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 2
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "24_Sleeve_Right_0.1_0_0"
+      "name": "24_Sleeve_Right_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 2
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.72
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 5
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "25_FacesFace.Face_Parts_0.1_0_0"
+      "name": "25_FacesFace.Face_Parts_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 5
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 6
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "25_-FacesFace_Sad.Sad_Parts_0.1_0_0"
+      "name": "25_-FacesFace_Sad.Sad_Parts_0.1_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 6
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.04,
+        "roughnessFactor": 0.62
+      }
     },
     {
       "doubleSided": true,
-      "extensions": {
-        "KHR_materials_pbrSpecularGlossiness": {
-          "diffuseFactor": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
-          ],
-          "diffuseTexture": {
-            "index": 7
-          },
-          "glossinessFactor": 0.19595917942265426,
-          "specularFactor": [
-            0.0,
-            0.0,
-            0.0
-          ]
-        }
-      },
-      "name": "27_KatanaEnv_0.8_0_0"
+      "name": "27_KatanaEnv_0.8_0_0",
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 7
+        },
+        "baseColorFactor": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "metallicFactor": 0.72,
+        "roughnessFactor": 0.28
+      }
     }
   ],
   "meshes": [
@@ -2806,22 +2626,22 @@
         1
       ],
       "matrix": [
-        1.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
+        1,
+        0,
+        0,
+        0,
+        0,
         2.220446049250313e-16,
-        -1.0,
-        0.0,
-        0.0,
-        1.0,
+        -1,
+        0,
+        0,
+        1,
         2.220446049250313e-16,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "Sketchfab_model"
     },
@@ -2831,21 +2651,21 @@
       ],
       "matrix": [
         0.009999999776482582,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
+        0,
+        0,
+        0,
+        0,
+        0,
         0.009999999776482582,
-        0.0,
-        0.0,
+        0,
+        0,
         -0.009999999776482582,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        0,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "28e3bb41ebb04618a079a645649ed5aa.fbx"
     },
@@ -2888,22 +2708,22 @@
         4
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Arms|Arm Left_0.1_0_0"
     },
@@ -2916,22 +2736,22 @@
         6
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Arms|Arm Right_0.1_0_0"
     },
@@ -2944,22 +2764,22 @@
         8
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Eyes|Eyes_0.1_0_0"
     },
@@ -2972,22 +2792,22 @@
         10
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Faces|Face.Face_0.1_0_0"
     },
@@ -3000,22 +2820,22 @@
         12
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Lower Body.Kimono Lower_0.1_0_0"
     },
@@ -3028,22 +2848,22 @@
         14
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Lower Body.Kimono Torso_0.1_0_0"
     },
@@ -3056,22 +2876,22 @@
         16
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Lower Body.LegL_0.1_0_0"
     },
@@ -3084,22 +2904,22 @@
         18
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Lower Body.LegR_0.1_0_0"
     },
@@ -3112,22 +2932,22 @@
         20
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Lower Body.SandalL_0.2_0_0"
     },
@@ -3140,22 +2960,22 @@
         22
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Lower Body.SandalR2_0.2_0_0"
     },
@@ -3168,22 +2988,22 @@
         24
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Lower Body.SandalR_0.2_0_0"
     },
@@ -3196,22 +3016,22 @@
         26
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Lower Body.Torso_0.1_0_0"
     },
@@ -3224,22 +3044,22 @@
         28
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Straw Hat.HairWrap_0.2_0_0"
     },
@@ -3252,22 +3072,22 @@
         30
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Straw Hat.Hair_0.2_0_0"
     },
@@ -3280,22 +3100,22 @@
         32
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+StrawHat Back.HatRope_0.2_0_0"
     },
@@ -3308,22 +3128,22 @@
         34
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+StrawHat Back.Hat_0.2_0_0"
     },
@@ -3336,22 +3156,22 @@
         36
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_+Teeth.Teeth_0.1_0_0"
     },
@@ -3364,22 +3184,22 @@
         38
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_-Arms|Arm Right Hawk Rifle_0.1_0_0"
     },
@@ -3392,22 +3212,22 @@
         40
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_-Eyes|Eyes Mad_0.1_0_0"
     },
@@ -3420,22 +3240,22 @@
         42
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_-Faces|Face Sad.Face Sad_0.1_0_0"
     },
@@ -3448,22 +3268,22 @@
         44
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_-Teeth.TeethBroken_0.1_0_0"
     },
@@ -3476,22 +3296,22 @@
         46
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_Katana Kimono Wrap _0.2_0_0"
     },
@@ -3504,22 +3324,22 @@
         48
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_Katana_0.2_0_0"
     },
@@ -3532,22 +3352,22 @@
         50
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_Kimono Wrap_0.3_0_0"
     },
@@ -3560,22 +3380,22 @@
         52
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_Sleeve Left_0.1_0_0"
     },
@@ -3588,22 +3408,22 @@
         54
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "24_Sleeve Right_0.1_0_0"
     },
@@ -3616,22 +3436,22 @@
         56
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "25_+Faces|Face.Face Parts_0.1_0_0"
     },
@@ -3644,22 +3464,22 @@
         58
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "25_-Faces|Face Sad.Sad Parts_0.1_0_0"
     },
@@ -3672,22 +3492,22 @@
         60
       ],
       "matrix": [
-        100.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        -1.629206793918314e-05,
+        100,
+        0,
+        0,
+        0,
+        0,
+        -0.00001629206793918314,
         -99.99999999999868,
-        0.0,
-        0.0,
+        0,
+        0,
         99.99999999999868,
-        -1.629206793918314e-05,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        1.0
+        -0.00001629206793918314,
+        0,
+        0,
+        0,
+        0,
+        1
       ],
       "name": "27_KatanaEnv_0.8_0_0"
     },

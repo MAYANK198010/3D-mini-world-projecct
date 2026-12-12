@@ -5,7 +5,7 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { MapBlip } from '../types';
+import { MapBlip, GraphicsQuality } from '../types';
 import {
   createRealisticAsphaltTexture,
   createSidewalkConcreteTexture,
@@ -13,6 +13,11 @@ import {
 } from '../utils/proceduralTextures';
 import { buildGrandRacingTrack, RaceTrackData } from './raceTrack';
 import { buildNPCWorkSystem } from './npcSystem';
+import {
+  createUpgradedMotorcycleMesh,
+  buildEnterableResidentialDistrict,
+  buildUpgradedStreetStructures,
+} from './worldUpgrades';
 
 export interface InteractiveDoor {
   id: string;
@@ -51,7 +56,7 @@ export interface WorldProps {
   walkableSurfaces: WalkableSurface[];
   updateWaves?: (time: number, delta: number) => void;
   updateFish?: (time: number, delta: number) => void;
-  updateNPCs?: (time: number, delta: number, playerPos: THREE.Vector3) => void;
+  updateNPCs?: (time: number, delta: number, playerPos: THREE.Vector3, quality?: GraphicsQuality) => void;
   updateSeaAtmosphere?: (
     sunDir: THREE.Vector3,
     sunColor: THREE.Color,
@@ -3536,8 +3541,8 @@ function buildEnterableInfrastructureBuilding(
   worldGroup.add(bmwM5.group);
   vehicles.push(bmwM5);
 
-  // Vehicle 2: Kawasaki Ninja S2R Superbike - Parked OUTSIDE Safehouse in Front Motor Court (Stall 2)
-  const ninjaBike = createKawasakiNinjaMesh('Kawasaki Ninja S2R');
+  // Vehicle 2: Kawasaki Ninja ZX-6R KRT Superbike (PBR Uploaded Textures) - Parked OUTSIDE Safehouse Motor Court (Stall 2)
+  const ninjaBike = createUpgradedMotorcycleMesh('Kawasaki Ninja ZX-6R KRT', 'zx6r', 0x22c55e);
   ninjaBike.position.set(18, 3.25, 58); // Outside in open-air motor court right beside M5
   ninjaBike.heading = Math.PI; // Pointing forward down the driveway
   ninjaBike.group.position.copy(ninjaBike.position);
@@ -3586,12 +3591,30 @@ function buildEnterableInfrastructureBuilding(
   worldGroup.add(bmwM5CS.group);
   vehicles.push(bmwM5CS);
 
-  // Vehicle 7: Kawasaki Ninja S2R Carbon Track Edition (Downtown sports hub)
-  const ninjaBike2 = createKawasakiNinjaMesh('Kawasaki Ninja S2R (Carbon Track)');
+  // Vehicle 7: Kawasaki Z-H2 Hyper-Naked Streetfighter (Downtown sports hub)
+  const ninjaBike2 = createUpgradedMotorcycleMesh('Kawasaki Z-H2 Streetfighter', 'streetfighter', 0xef4444);
   ninjaBike2.position.set(-26, 0.25, -60);
   ninjaBike2.group.position.copy(ninjaBike2.position);
   worldGroup.add(ninjaBike2.group);
   vehicles.push(ninjaBike2);
+
+  // Vehicle 7B: Kawasaki Z-H2 Hyper-Naked (Parked outside Vinewood Sunrise Residence)
+  const streetfighterVilla = createUpgradedMotorcycleMesh('Kawasaki Z-H2 (Vinewood)', 'streetfighter', 0xef4444);
+  streetfighterVilla.position.set(53, getTerrainElevation(53, 24) + 0.15, 24);
+  streetfighterVilla.heading = -Math.PI / 2;
+  streetfighterVilla.group.position.copy(streetfighterVilla.position);
+  streetfighterVilla.group.rotation.y = -Math.PI / 2;
+  worldGroup.add(streetfighterVilla.group);
+  vehicles.push(streetfighterVilla);
+
+  // Vehicle 7C: Vinewood 900 Café Scrambler (Parked outside Pacific Breeze Cottage)
+  const scramblerCoast = createUpgradedMotorcycleMesh('Vinewood 900 Café Scrambler', 'scrambler', 0xf59e0b);
+  scramblerCoast.position.set(-44, getTerrainElevation(-44, 47) + 0.15, 47);
+  scramblerCoast.heading = Math.PI;
+  scramblerCoast.group.position.copy(scramblerCoast.position);
+  scramblerCoast.group.rotation.y = Math.PI;
+  worldGroup.add(scramblerCoast.group);
+  vehicles.push(scramblerCoast);
 
   // Vehicle 8: Kamov Ka-60 Kasatka Stealth Helicopter - Parked on Safehouse Cliffside Helipad!
   const swiftHelo = createHelicopterMesh('Kamov Ka-60 Kasatka (Safehouse)', 0x0f172a, 0xf59e0b);
@@ -3647,8 +3670,8 @@ function buildEnterableInfrastructureBuilding(
   worldGroup.add(bmwM5Track.group);
   vehicles.push(bmwM5Track);
 
-  // Vehicle 11: Kawasaki Ninja S2R Grand Prix Edition - Parked beside M5 on Starting Grid!
-  const ninjaTrack = createKawasakiNinjaMesh('Kawasaki Ninja S2R GP (100KM Circuit)');
+  // Vehicle 11: Kawasaki Ninja ZX-6R Grand Prix Edition - Parked beside M5 on Starting Grid!
+  const ninjaTrack = createUpgradedMotorcycleMesh('Kawasaki Ninja ZX-6R GP (100KM Circuit)', 'zx6r', 0x22c55e);
   ninjaTrack.position.set(264, getTerrainElevation(264, 16) + 0.15, 16);
   ninjaTrack.heading = Math.PI;
   ninjaTrack.group.position.copy(ninjaTrack.position);
@@ -3732,12 +3755,30 @@ function buildEnterableInfrastructureBuilding(
     },
     {
       id: 'blip_ninja_safehouse',
-      name: 'Kawasaki Ninja S2R Superbike',
+      name: 'Kawasaki Ninja ZX-6R KRT Superbike',
       type: 'bike',
       x: 18,
       z: 58,
       color: '#22c55e',
-      description: 'Supercharged 14,000 RPM Kawasaki Ninja parked outside in your Safehouse front motor court.'
+      description: 'PBR-textured Kawasaki Ninja ZX-6R KRT superbike parked outside in your Safehouse front motor court.'
+    },
+    {
+      id: 'blip_zh2_vinewood',
+      name: 'Kawasaki Z-H2 Streetfighter',
+      type: 'bike',
+      x: 53,
+      z: 24,
+      color: '#ef4444',
+      description: 'Exposed-trellis Kawasaki Z-H2 Hyper-Naked streetfighter parked outside the enterable Vinewood Sunrise Residence.'
+    },
+    {
+      id: 'blip_scrambler_coast',
+      name: 'Vinewood 900 Café Scrambler',
+      type: 'bike',
+      x: -44,
+      z: 47,
+      color: '#f59e0b',
+      description: 'Twin-exhaust retro Vinewood 900 Café Scrambler parked outside the enterable Pacific Breeze Cottage.'
     },
     {
       id: 'blip_atv_safehouse',
@@ -3831,9 +3872,39 @@ function buildEnterableInfrastructureBuilding(
     }))
   ];
 
+  // 12A. Upgraded Enterable Residential Houses (Full Inner + Outer Architecture) & Urban Street Structures
+  buildEnterableResidentialDistrict(worldGroup, colliders, doors, walkableSurfaces, blips, getTerrainElevation);
+  buildUpgradedStreetStructures(worldGroup, colliders);
+
   // 12B. Autonomous Living World NPC Work & Routine AI System (Walking, Running/Jogging, Sitting on Benches, Working & Greeting!)
   const npcWorkSystem = buildNPCWorkSystem(worldGroup, colliders, getTerrainElevation);
   const updateNPCs = npcWorkSystem.update;
+
+  // 12C. Freeze static world geometry matrices (massive CPU savings on low-configuration devices!)
+  const dynamicRoots = new Set<THREE.Object3D>([waveWaterMesh]);
+  vehicles.forEach((v) => dynamicRoots.add(v.group));
+  doors.forEach((d) => {
+    dynamicRoots.add(d.doorLeafLeft);
+    if (d.doorLeafRight) dynamicRoots.add(d.doorLeafRight);
+  });
+  worldGroup.children.forEach((child) => {
+    if (
+      dynamicRoots.has(child) ||
+      child.name.startsWith('WorkNPC_') ||
+      child.name.startsWith('Fish') ||
+      child.name.startsWith('OceanFish') ||
+      child.name.includes('Safehouse') ||
+      child.name.startsWith('InfraBuilding_') ||
+      child.name.startsWith('EnterableHouse_')
+    ) {
+      return;
+    }
+    child.traverse((obj) => {
+      if (dynamicRoots.has(obj)) return;
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+    });
+  });
 
   return {
     buildings,
@@ -4067,7 +4138,7 @@ let bmwM5TemplatePromise: Promise<THREE.Group> | null = null;
 function loadBMWM5Template(): Promise<THREE.Group> {
   if (!bmwM5TemplatePromise) {
     const loader = new GLTFLoader();
-    const modelUrl = new URL('./assets/models/bmw_m5_2025.glb', window.location.href).href;
+    const modelUrl = `${import.meta.env.BASE_URL}assets/models/bmw_m5_2025.glb`;
     bmwM5TemplatePromise = fetch(modelUrl)
       .then((res) => {
         if (!res.ok) {
@@ -4153,6 +4224,10 @@ function createBMWM5Mesh(customName = 'BMW M5 Competition', paintHex = 0x1d4ed8)
             const matName = cloned.name || '';
 
             if (cloned instanceof THREE.MeshStandardMaterial) {
+              if (cloned.map) { cloned.map.colorSpace = THREE.SRGBColorSpace; cloned.map.anisotropy = 8; }
+              if (cloned.normalMap) cloned.normalMap.anisotropy = 8;
+              if (cloned.roughnessMap) cloned.roughnessMap.anisotropy = 8;
+              if (cloned.metalnessMap) cloned.metalnessMap.anisotropy = 8;
               if (matName.includes('Paint_Material')) {
                 cloned.color.setHex(paintHex);
                 cloned.metalness = 0.78;
@@ -4341,299 +4416,6 @@ function createBMWM5Mesh(customName = 'BMW M5 Competition', paintHex = 0x1d4ed8)
     rpm: 900,
     driftSlip: 0,
     slipAngle: 0
-  };
-}
-
-// Procedural High-Detail Kawasaki Ninja S2R / H2R Superbike
-function createKawasakiNinjaMesh(customName = 'Kawasaki Ninja S2R'): DriveableVehicle {
-  const group = new THREE.Group();
-  const bodyGroup = new THREE.Group();
-  group.add(bodyGroup);
-
-  const wheels: THREE.Mesh[] = [];
-  const headlights: THREE.SpotLight[] = [];
-
-  const kawasakiGreen = new THREE.MeshStandardMaterial({
-    color: 0x22c55e,
-    metalness: 0.6,
-    roughness: 0.25
-  });
-
-  const carbonMat = new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.35, metalness: 0.6 });
-  const blackGlossMat = new THREE.MeshPhysicalMaterial({ color: 0x09090b, roughness: 0.12, metalness: 0.9, clearcoat: 1.0 });
-  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.1, metalness: 0.95 });
-  const goldAnodizedMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.25, metalness: 0.85 });
-  const burntTitaniumMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.3, metalness: 0.9 });
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x1c1917, roughness: 0.92 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, metalness: 0.85, roughness: 0.25 }); // Green racing rim
-
-  // 1. Signature Kawasaki Lime Green Trellis Frame
-  // Tubular triangular structure cradling the engine block
-  const trellisGroup = new THREE.Group();
-  [
-    { p1: [-0.18, 0.85, 0.4], p2: [-0.22, 0.45, 0.0] },
-    { p1: [0.18, 0.85, 0.4], p2: [0.22, 0.45, 0.0] },
-    { p1: [-0.22, 0.45, 0.0], p2: [-0.18, 0.40, -0.45] },
-    { p1: [0.22, 0.45, 0.0], p2: [0.18, 0.40, -0.45] },
-    { p1: [-0.18, 0.85, 0.4], p2: [-0.18, 0.70, -0.3] },
-    { p1: [0.18, 0.85, 0.4], p2: [0.18, 0.70, -0.3] },
-  ].forEach(tube => {
-    const v1 = new THREE.Vector3(tube.p1[0], tube.p1[1], tube.p1[2]);
-    const v2 = new THREE.Vector3(tube.p2[0], tube.p2[1], tube.p2[2]);
-    const dist = v1.distanceTo(v2);
-    const tGeo = new THREE.CylinderGeometry(0.022, 0.022, dist, 8);
-    const tMesh = new THREE.Mesh(tGeo, kawasakiGreen);
-    tMesh.position.copy(v1).add(v2).multiplyScalar(0.5);
-    tMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), v2.clone().sub(v1).normalize());
-    trellisGroup.add(tMesh);
-  });
-  bodyGroup.add(trellisGroup);
-
-  // 2. Supercharged 998cc Inline-4 Engine & Green Supercharger Housing
-  const engineGeo = new THREE.BoxGeometry(0.38, 0.38, 0.52);
-  const engineMat = new THREE.MeshStandardMaterial({ color: 0x27272a, roughness: 0.4, metalness: 0.8 });
-  const engine = new THREE.Mesh(engineGeo, engineMat);
-  engine.position.set(0, 0.44, 0.05);
-  bodyGroup.add(engine);
-
-  // Supercharger Impeller Housing (Kawasaki green logo cover)
-  const scGeo = new THREE.CylinderGeometry(0.09, 0.09, 0.06, 16);
-  scGeo.rotateZ(Math.PI / 2);
-  const scMesh = new THREE.Mesh(scGeo, kawasakiGreen);
-  scMesh.position.set(-0.21, 0.52, 0.02);
-  bodyGroup.add(scMesh);
-
-  // 3. Sculpted Aerodynamic Fuel Tank with Knee Indentations
-  const tankGeo = new THREE.BoxGeometry(0.48, 0.34, 0.72);
-  const tank = new THREE.Mesh(tankGeo, blackGlossMat);
-  tank.position.set(0, 0.82, 0.12);
-  bodyGroup.add(tank);
-
-  // Green tank accent fairings
-  [-0.23, 0.23].forEach(tx => {
-    const tankWing = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.28, 0.65), kawasakiGreen);
-    tankWing.position.set(tx, 0.82, 0.12);
-    bodyGroup.add(tankWing);
-  });
-
-  // 4. Solo Racing Saddle & High Aerodynamic Tail Cowl
-  const seatGeo = new THREE.BoxGeometry(0.32, 0.08, 0.38);
-  const seatMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.7 });
-  const seat = new THREE.Mesh(seatGeo, seatMat);
-  seat.position.set(0, 0.72, -0.28);
-  bodyGroup.add(seat);
-
-  // Tail Cowl
-  const tailGeo = new THREE.BoxGeometry(0.28, 0.22, 0.62);
-  const tail = new THREE.Mesh(tailGeo, blackGlossMat);
-  tail.position.set(0, 0.80, -0.68);
-  tail.rotation.x = -0.15;
-  bodyGroup.add(tail);
-
-  // Sharp under-tail LED taillight strip
-  const tailLight = new THREE.Mesh(
-    new THREE.BoxGeometry(0.22, 0.03, 0.02),
-    new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xdc2626, emissiveIntensity: 2.0 })
-  );
-  tailLight.position.set(0, 0.78, -0.98);
-  bodyGroup.add(tailLight);
-
-  // 5. Aggressive Front Cowling, Smoked Windshield & Carbon Downforce Winglets
-  const noseGeo = new THREE.BoxGeometry(0.46, 0.38, 0.52);
-  const nose = new THREE.Mesh(noseGeo, blackGlossMat);
-  nose.position.set(0, 0.84, 0.75);
-  bodyGroup.add(nose);
-
-  // Front Ram-Air induction duct snout
-  const snout = new THREE.Mesh(new THREE.BoxGeometry(0.20, 0.10, 0.18), carbonMat);
-  snout.position.set(0, 0.76, 1.02);
-  bodyGroup.add(snout);
-
-  // Smoked Racing Bubble Windscreen
-  const screenGeo = new THREE.BoxGeometry(0.34, 0.28, 0.32);
-  const screenMat = new THREE.MeshStandardMaterial({ color: 0x09090b, roughness: 0.08, metalness: 0.9, opacity: 0.85, transparent: true });
-  const screen = new THREE.Mesh(screenGeo, screenMat);
-  screen.position.set(0, 1.08, 0.68);
-  screen.rotation.x = -Math.PI / 5.5;
-  bodyGroup.add(screen);
-
-  // Iconic H2R/S2R Dual Aerodynamic Carbon Downforce Winglets on both flanks!
-  [-0.32, 0.32].forEach(wx => {
-    // Top Winglet
-    const wing1 = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.03, 0.25), carbonMat);
-    wing1.position.set(wx, 0.85, 0.82);
-    wing1.rotation.z = wx > 0 ? 0.25 : -0.25;
-    wing1.rotation.y = wx > 0 ? -0.2 : 0.2;
-    bodyGroup.add(wing1);
-
-    // Lower Winglet
-    const wing2 = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.03, 0.20), carbonMat);
-    wing2.position.set(wx, 0.72, 0.78);
-    wing2.rotation.z = wx > 0 ? 0.20 : -0.20;
-    bodyGroup.add(wing2);
-  });
-
-  // Twin Projector LED Headlights
-  [-0.12, 0.12].forEach(lx => {
-    const lightMesh = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.05, 0.04), new THREE.MeshBasicMaterial({ color: 0xe0f2fe }));
-    lightMesh.position.set(lx, 0.78, 0.99);
-    bodyGroup.add(lightMesh);
-  });
-
-  // Active vehicle headlight SpotLights are managed dynamically by GTAScene for optimal WebGL performance
-
-  // 6. Massive Upswept Titanium Megaphone Racing Exhaust (Right Side)
-  const pipeGeo = new THREE.CylinderGeometry(0.04, 0.04, 0.65, 10);
-  pipeGeo.rotateX(Math.PI / 2.8);
-  const pipe = new THREE.Mesh(pipeGeo, chromeMat);
-  pipe.position.set(0.24, 0.35, -0.15);
-  bodyGroup.add(pipe);
-
-  const canGeo = new THREE.CylinderGeometry(0.09, 0.065, 0.58, 12);
-  canGeo.rotateX(Math.PI / 3.0);
-  const canister = new THREE.Mesh(canGeo, chromeMat);
-  canister.position.set(0.28, 0.48, -0.62);
-  bodyGroup.add(canister);
-
-  // Heat-treated Burnt Blue Titanium Tip
-  const tipGeo = new THREE.CylinderGeometry(0.095, 0.088, 0.12, 12);
-  tipGeo.rotateX(Math.PI / 3.0);
-  const burnTip = new THREE.Mesh(tipGeo, burntTitaniumMat);
-  burnTip.position.set(0.31, 0.62, -0.86);
-  bodyGroup.add(burnTip);
-
-  // 7. Single-Sided Rear Swingarm & Rear Racing Wheel
-  const swingarmGeo = new THREE.BoxGeometry(0.10, 0.14, 0.68);
-  const swingarm = new THREE.Mesh(swingarmGeo, chromeMat);
-  swingarm.position.set(-0.16, 0.34, -0.42);
-  swingarm.rotation.x = -0.15;
-  bodyGroup.add(swingarm);
-
-  // Rear Monoshock Damper with Green Spring
-  const shock = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.24, 8), kawasakiGreen);
-  shock.position.set(0, 0.52, -0.32);
-  shock.rotation.x = 0.45;
-  bodyGroup.add(shock);
-
-  // Rear Wheel (17-inch superbike tire, 200/55 section) — rim & star spokes attached INSIDE rrWheel so they visibly spin!
-  const rearWheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.22, 16);
-  rearWheelGeo.rotateZ(Math.PI / 2);
-  const rrWheel = new THREE.Mesh(rearWheelGeo, tireMat);
-  rrWheel.position.set(0, 0.34, -0.75);
-  rrWheel.castShadow = true;
-  bodyGroup.add(rrWheel);
-
-  const rrRim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.23, 12).rotateZ(Math.PI / 2), rimMat);
-  rrWheel.add(rrRim);
-  for (let s = 0; s < 5; s++) {
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.235, 0.44, 0.036), kawasakiGreen);
-    spoke.rotation.x = (s / 5) * Math.PI;
-    rrWheel.add(spoke);
-  }
-  wheels.push(rrWheel);
-
-  // 8. Steerable Front Fork Assembly (`forkPivot`) with Handlebars, Controls & Front Wheel
-  const forkPivot = new THREE.Group();
-  forkPivot.position.set(0, 0.34, 0.85);
-  bodyGroup.add(forkPivot);
-
-  // Inverted Telescopic Forks (Gold upper tubes, chrome lower stanchions)
-  [-0.14, 0.14].forEach(fx => {
-    // Upper gold fork stanchions
-    const upFork = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.44, 10), goldAnodizedMat);
-    upFork.position.set(fx, 0.45, -0.06);
-    upFork.rotation.x = 0.32; // Rake angle (~24 degrees)
-    forkPivot.add(upFork);
-
-    // Lower chrome slider tubes
-    const downFork = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.35, 10), chromeMat);
-    downFork.position.set(fx, 0.18, 0.03);
-    downFork.rotation.x = 0.32;
-    forkPivot.add(downFork);
-  });
-
-  // Top Triple Clamp & Clip-On Handlebars
-  const clampGeo = new THREE.BoxGeometry(0.36, 0.04, 0.10);
-  const clamp = new THREE.Mesh(clampGeo, blackGlossMat);
-  clamp.position.set(0, 0.68, -0.12);
-  forkPivot.add(clamp);
-
-  // Clip-On Bars with Rubber Grips
-  [-0.26, 0.26].forEach(hx => {
-    const barGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.22, 8);
-    barGeo.rotateZ(Math.PI / 2);
-    const bar = new THREE.Mesh(barGeo, carbonMat);
-    bar.position.set(hx > 0 ? hx - 0.04 : hx + 0.04, 0.67, -0.15);
-    forkPivot.add(bar);
-
-    // Brake / Clutch Levers
-    const lever = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.015, 0.12), chromeMat);
-    lever.position.set(hx, 0.66, -0.08);
-    forkPivot.add(lever);
-  });
-
-  // Full-color digital TFT dashboard screen
-  const dashScreen = new THREE.Mesh(
-    new THREE.BoxGeometry(0.16, 0.08, 0.02),
-    new THREE.MeshBasicMaterial({ color: 0x38bdf8 })
-  );
-  dashScreen.position.set(0, 0.72, -0.14);
-  dashScreen.rotation.x = -Math.PI / 4;
-  forkPivot.add(dashScreen);
-
-  // Front Wheel — rim, star spokes & slotted brake discs attached INSIDE frWheel so everything rotates cleanly!
-  const frontWheelGeo = new THREE.CylinderGeometry(0.34, 0.34, 0.16, 16);
-  frontWheelGeo.rotateZ(Math.PI / 2);
-  const frWheel = new THREE.Mesh(frontWheelGeo, tireMat);
-  frWheel.castShadow = true;
-  forkPivot.add(frWheel);
-
-  const frRim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.17, 12).rotateZ(Math.PI / 2), rimMat);
-  frWheel.add(frRim);
-  for (let s = 0; s < 5; s++) {
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.175, 0.44, 0.032), kawasakiGreen);
-    spoke.rotation.x = (s / 5) * Math.PI;
-    frWheel.add(spoke);
-  }
-  wheels.push(frWheel);
-
-  // Dual Slotted Front Brake Discs (spin with wheel) with fixed Gold Calipers (mounted to forkPivot)
-  [-0.10, 0.10].forEach(dx => {
-    const disc = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.02, 14).rotateZ(Math.PI / 2), chromeMat);
-    disc.position.set(dx, 0, 0);
-    frWheel.add(disc);
-
-    const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.08, 0.10), goldAnodizedMat);
-    caliper.position.set(dx, 0.12, -0.05);
-    forkPivot.add(caliper);
-  });
-
-  return {
-    id: `ninja_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-    name: customName,
-    type: 'bike',
-    group,
-    bodyGroup,
-    forkPivot,
-    wheels,
-    position: group.position,
-    velocity: new THREE.Vector3(),
-    heading: 0,
-    speed: 0,
-    maxSpeed: 98,
-    accel: 42,
-    turnSpeed: 3.4,
-    headlights,
-    steerAngle: 0,
-    suspensionPitch: 0,
-    suspensionRoll: 0,
-    suspensionBounce: 0,
-    gear: '1',
-    rpm: 1200,
-    driftSlip: 0,
-    slipAngle: 0,
-    leanAngle: 0,
-    wheelieAngle: 0
   };
 }
 
@@ -4890,8 +4672,11 @@ export function createHelicopterMesh(
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         mats.forEach((m) => {
           if (m instanceof THREE.MeshStandardMaterial) {
-            m.envMapIntensity = 0.85;
-            if (m.roughness < 0.2 && m.metalness < 0.2) m.roughness = 0.45;
+            if (m.map) { m.map.colorSpace = THREE.SRGBColorSpace; m.map.anisotropy = 8; }
+            if (m.normalMap) m.normalMap.anisotropy = 8;
+            if (m.roughnessMap) m.roughnessMap.anisotropy = 8;
+            m.envMapIntensity = 0.92;
+            if (m.roughness < 0.2 && m.metalness < 0.2) m.roughness = 0.42;
             m.needsUpdate = true;
           }
         });
@@ -5090,7 +4875,7 @@ let kamovHeloTemplatePromise: Promise<THREE.Group> | null = null;
 function loadKamovHeloTemplate(): Promise<THREE.Group> {
   if (!kamovHeloTemplatePromise) {
     const loader = new GLTFLoader();
-    const modelUrl = new URL('./assets/models/kamov_ka-60_kasatka.glb', window.location.href).href;
+    const modelUrl = `${import.meta.env.BASE_URL}assets/models/kamov_ka-60_kasatka.glb`;
     kamovHeloTemplatePromise = fetch(modelUrl)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${modelUrl}`);
@@ -5121,7 +4906,7 @@ let yamahaRaptorTemplatePromise: Promise<THREE.Group> | null = null;
 function loadYamahaRaptorTemplate(): Promise<THREE.Group> {
   if (!yamahaRaptorTemplatePromise) {
     const loader = new GLTFLoader();
-    const modelUrl = new URL('./assets/models/yamaha_raptor_atv/source/model.glb', window.location.href).href;
+    const modelUrl = `${import.meta.env.BASE_URL}assets/models/yamaha_raptor_atv/source/model.glb`;
     yamahaRaptorTemplatePromise = fetch(modelUrl)
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${modelUrl}`);
@@ -5181,8 +4966,10 @@ function createYamahaRaptorATVMesh(customName = 'Yamaha Raptor 700R ATV'): Drive
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         mats.forEach((m) => {
           if (m instanceof THREE.MeshStandardMaterial) {
-            m.envMapIntensity = 0.82;
-            if (m.roughness < 0.25 && m.metalness < 0.2) m.roughness = 0.42;
+            if (m.map) { m.map.colorSpace = THREE.SRGBColorSpace; m.map.anisotropy = 8; }
+            if (m.normalMap) m.normalMap.anisotropy = 8;
+            m.envMapIntensity = 0.92;
+            m.roughness = Math.min(0.62, Math.max(0.36, m.roughness ?? 0.55));
             m.needsUpdate = true;
           }
         });
