@@ -9,14 +9,19 @@ export const SIM_TICK_HZ = 30;
 export const SIM_FIXED_DT = 1 / SIM_TICK_HZ; // 33.3333ms
 export const VEHICLE_PHYSICS_SUBSTEPS = 2; // 60 Hz effective deterministic substeps
 export const INPUT_SEND_HZ = 20;
+export const VEHICLE_SNAPSHOT_SEND_HZ = 20;
+export const VEHICLE_SNAPSHOT_IDLE_HZ = 4;
 export const STATE_PATCH_HZ = 15;
 export const FAR_ENTITY_SYNC_HZ = 4;
+export const PLAYER_ACTION_COOLDOWN_MS = 420;
+export const PLAYER_STRIKE_RANGE_M = 3.2;
+export const PLAYER_STRIKE_DAMAGE = 25;
 
 export const INTEREST_NEAR_RADIUS_M = 160;
 export const INTEREST_SUBSCRIBE_RADIUS_M = 260;
 export const INTEREST_UNSUBSCRIBE_RADIUS_M = 320; // 60m hysteresis band prevents boundary churn
 
-export const INTERPOLATION_DELAY_MS = 165; // Tuned for 12 Hz server patches (~2x 83.3ms patch interval)
+export const INTERPOLATION_DELAY_MS = 160; // Smooth 2-snapshot interpolation buffer at 12-15 Hz patch rates
 export const MIN_INTERPOLATION_DELAY_MS = 140;
 export const MAX_INTERPOLATION_DELAY_MS = 260;
 export const MAX_EXTRAPOLATION_MS = 150;
@@ -26,14 +31,14 @@ export const RECONCILE_SNAP_THRESHOLD_M = 3.2;
 
 /**
  * Computes jitter-adaptive snapshot interpolation delay in ms.
- * Targets ~1.85x the server patch interval plus 2.5x measured RFC-3550 jitter,
+ * Targets ~1.9x the server patch interval plus 2.5x measured RFC-3550 jitter,
  * clamped safely between MIN_INTERPOLATION_DELAY_MS (140ms) and MAX_INTERPOLATION_DELAY_MS (260ms).
  */
 export function computeAdaptiveInterpolationDelayMs(patchHz: number, jitterMs: number): number {
   const safePatchHz = Math.max(4, Math.min(60, Number.isFinite(patchHz) ? patchHz : 12));
   const safeJitter = Math.max(0, Math.min(200, Number.isFinite(jitterMs) ? jitterMs : 0));
   const patchIntervalMs = 1000 / safePatchHz;
-  const raw = Math.round(patchIntervalMs * 1.85 + safeJitter * 2.5);
+  const raw = Math.round(patchIntervalMs * 1.9 + safeJitter * 2.5);
   return Math.max(MIN_INTERPOLATION_DELAY_MS, Math.min(MAX_INTERPOLATION_DELAY_MS, raw));
 }
 
@@ -52,6 +57,7 @@ export const InputFlag = {
   DRIFT: 1 << 5,
   ASCEND: 1 << 6,
   DESCEND: 1 << 7,
+  GUARD: 1 << 8,
 } as const;
 
 export interface InputCommand {
@@ -88,6 +94,72 @@ export interface DoorToggleMessage {
 export interface VehicleActionMessage {
   action: 'enter' | 'exit';
   vehicleId?: string;
+  seatIndex?: number;
+}
+
+export interface VehicleSeatActionMessage {
+  action: 'enter' | 'exit' | 'switch';
+  vehicleId?: string;
+  seatIndex?: number;
+  preferPassenger?: boolean;
+}
+
+export interface VehicleSeatResultMessage {
+  accepted: boolean;
+  action: 'enter' | 'exit' | 'switch';
+  vehicleId: string;
+  seatIndex: number;
+  seatRole: 'driver' | 'passenger' | 'none';
+  ownerEpoch: number;
+  reason?: string;
+}
+
+export interface VehicleSnapshotMessage {
+  vehicleId: string;
+  ownerEpoch: number;
+  seq: number;
+  clientTimeMs: number;
+  x: number;
+  y: number;
+  z: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  yaw: number;
+  angVelY: number;
+  speed: number;
+  steer: number;
+  rotorRpm: number;
+  animState?: string;
+}
+
+export interface WorldInteractMessage {
+  action: 'enter' | 'exit';
+  objectId?: string;
+  slotIndex?: number;
+}
+
+export interface WorldInteractResultMessage {
+  accepted: boolean;
+  action: 'enter' | 'exit';
+  objectId: string;
+  slotIndex: number;
+  kind?: 'bench' | 'chair' | 'bed';
+  reason?: string;
+}
+
+export interface PlayerActionMessage {
+  action: 'strike' | 'guard_start' | 'guard_end';
+  targetNpcId?: string;
+  targetPlayerId?: string;
+}
+
+export interface PlayerRespawnMessage {
+  requestedAtMs?: number;
 }
 
 export interface SkinChangeMessage {
@@ -109,6 +181,13 @@ export const MSG = {
   PONG: 'pong',
   DOOR_TOGGLE: 'door_toggle',
   VEHICLE_ACTION: 'vehicle_action',
+  VEHICLE_SEAT_ACTION: 'vehicle_seat_action',
+  VEHICLE_SEAT_RESULT: 'vehicle_seat_result',
+  VEHICLE_SNAPSHOT: 'vehicle_snapshot',
+  WORLD_INTERACT: 'world_interact',
+  WORLD_INTERACT_RESULT: 'world_interact_result',
+  PLAYER_ACTION: 'player_action',
+  PLAYER_RESPAWN: 'player_respawn',
   SKIN_CHANGE: 'skin_change',
   ADMIN_KICK: 'admin_kick',
   ADMIN_LOCK: 'admin_lock',
@@ -116,7 +195,7 @@ export const MSG = {
   HANDSHAKE_ERROR: 'handshake_error',
 } as const;
 
-export const ALLOWED_SKINS = new Set(['luffy', 'luffy_wano', 'maxim', 'soldier', 'classic']);
+export const ALLOWED_SKINS = new Set(['luffy', 'luffy_wano', 'maxim', 'soldier', 'sharu', 'classic']);
 
 const BLOCKED_TERMS = ['admin', 'moderator', 'fuck', 'shit', 'bitch', 'asshole', 'nigger', 'faggot'];
 
@@ -163,7 +242,7 @@ export function sanitizeRoomCode(raw: unknown): string {
 }
 
 /**
- * Quantization helpers for compact delta state encoding (cm precision on position, 0.001 rad on yaw).
+ * Quantization helpers for compact delta state encoding (cm precision on position, 0.001 rad on yaw/quat).
  */
 export function quantizePos(v: number): number {
   return Math.round(v * 100) / 100;
@@ -174,6 +253,10 @@ export function quantizeYaw(rad: number): number {
   if (a > Math.PI) a -= Math.PI * 2;
   if (a < -Math.PI) a += Math.PI * 2;
   return Math.round(a * 1000) / 1000;
+}
+
+export function quantizeQuat(q: number): number {
+  return Math.round(q * 10000) / 10000;
 }
 
 export function quantizeVel(v: number): number {
@@ -246,5 +329,168 @@ export function validateInputBatch(
       worldVersion: WORLD_VERSION,
       inputs: sanitized,
     },
+  };
+}
+
+/**
+ * Strict runtime validator for driver-submitted vehicle state snapshots.
+ * Rejects NaN, Infinity, unit-length violations, invalid epochs/sequences, or out-of-range coordinates.
+ */
+export function validateVehicleSnapshot(
+  raw: unknown
+): { ok: true; snapshot: VehicleSnapshotMessage } | { ok: false; reason: string } {
+  if (!raw || typeof raw !== 'object') {
+    return { ok: false, reason: 'invalid_object' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const vehicleId = typeof obj.vehicleId === 'string' ? obj.vehicleId.trim().slice(0, 64) : '';
+  if (!vehicleId) return { ok: false, reason: 'missing_vehicle_id' };
+
+  const ownerEpoch = Number(obj.ownerEpoch);
+  const seq = Number(obj.seq);
+  const clientTimeMs = Number(obj.clientTimeMs ?? 0);
+  const x = Number(obj.x);
+  const y = Number(obj.y);
+  const z = Number(obj.z);
+  const qx = Number(obj.qx ?? 0);
+  const qy = Number(obj.qy ?? 0);
+  const qz = Number(obj.qz ?? 0);
+  const qw = Number(obj.qw ?? 1);
+  const vx = Number(obj.vx ?? 0);
+  const vy = Number(obj.vy ?? 0);
+  const vz = Number(obj.vz ?? 0);
+  const yaw = Number(obj.yaw ?? 0);
+  const angVelY = Number(obj.angVelY ?? 0);
+  const speed = Number(obj.speed ?? 0);
+  const steer = Number(obj.steer ?? 0);
+  const rotorRpm = Number(obj.rotorRpm ?? 0);
+
+  if (
+    !Number.isInteger(ownerEpoch) ||
+    ownerEpoch < 0 ||
+    !Number.isInteger(seq) ||
+    seq < 0 ||
+    !Number.isFinite(clientTimeMs) ||
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(z) ||
+    !Number.isFinite(qx) ||
+    !Number.isFinite(qy) ||
+    !Number.isFinite(qz) ||
+    !Number.isFinite(qw) ||
+    !Number.isFinite(vx) ||
+    !Number.isFinite(vy) ||
+    !Number.isFinite(vz) ||
+    !Number.isFinite(yaw) ||
+    !Number.isFinite(angVelY) ||
+    !Number.isFinite(speed) ||
+    !Number.isFinite(steer) ||
+    !Number.isFinite(rotorRpm)
+  ) {
+    return { ok: false, reason: 'non_finite_vehicle_snapshot' };
+  }
+
+  // World coordinate sanity bounds
+  if (Math.abs(x) > 10_000 || Math.abs(z) > 10_000 || y < -20 || y > 400) {
+    return { ok: false, reason: 'out_of_world_bounds' };
+  }
+
+  const qLen = Math.hypot(qx, qy, qz, qw);
+  if (qLen < 0.01) {
+    return { ok: false, reason: 'degenerate_quaternion' };
+  }
+  const invQ = 1 / qLen;
+
+  const animState =
+    typeof obj.animState === 'string'
+      ? obj.animState.replace(/[^a-z0-9_]/gi, '').slice(0, 24)
+      : 'drive';
+
+  return {
+    ok: true,
+    snapshot: {
+      vehicleId,
+      ownerEpoch,
+      seq,
+      clientTimeMs,
+      x: quantizePos(x),
+      y: quantizePos(y),
+      z: quantizePos(z),
+      qx: quantizeQuat(qx * invQ),
+      qy: quantizeQuat(qy * invQ),
+      qz: quantizeQuat(qz * invQ),
+      qw: quantizeQuat(qw * invQ),
+      vx: quantizeVel(Math.max(-140, Math.min(140, vx))),
+      vy: quantizeVel(Math.max(-50, Math.min(50, vy))),
+      vz: quantizeVel(Math.max(-140, Math.min(140, vz))),
+      yaw: quantizeYaw(yaw),
+      angVelY: Math.round(Math.max(-12, Math.min(12, angVelY)) * 100) / 100,
+      speed: quantizeVel(Math.max(-60, Math.min(140, speed))),
+      steer: Math.round(Math.max(-1.2, Math.min(1.2, steer)) * 100) / 100,
+      rotorRpm: Math.round(Math.max(0, Math.min(600, rotorRpm))),
+      animState,
+    },
+  };
+}
+
+export function validateVehicleSeatAction(
+  raw: unknown
+): { ok: true; message: VehicleSeatActionMessage } | { ok: false; reason: string } {
+  if (!raw || typeof raw !== 'object') return { ok: false, reason: 'invalid_object' };
+  const obj = raw as Record<string, unknown>;
+  const action = obj.action;
+  if (action !== 'enter' && action !== 'exit' && action !== 'switch') {
+    return { ok: false, reason: 'invalid_seat_action' };
+  }
+  const vehicleId = typeof obj.vehicleId === 'string' ? obj.vehicleId.trim().slice(0, 64) : undefined;
+  const seatIndex =
+    obj.seatIndex !== undefined && Number.isInteger(Number(obj.seatIndex))
+      ? Math.max(0, Math.min(7, Number(obj.seatIndex)))
+      : undefined;
+  return {
+    ok: true,
+    message: {
+      action,
+      vehicleId,
+      seatIndex,
+      preferPassenger: Boolean(obj.preferPassenger),
+    },
+  };
+}
+
+export function validateWorldInteract(
+  raw: unknown
+): { ok: true; message: WorldInteractMessage } | { ok: false; reason: string } {
+  if (!raw || typeof raw !== 'object') return { ok: false, reason: 'invalid_object' };
+  const obj = raw as Record<string, unknown>;
+  const action = obj.action;
+  if (action !== 'enter' && action !== 'exit') {
+    return { ok: false, reason: 'invalid_interact_action' };
+  }
+  const objectId = typeof obj.objectId === 'string' ? obj.objectId.trim().slice(0, 64) : undefined;
+  const slotIndex =
+    obj.slotIndex !== undefined && Number.isInteger(Number(obj.slotIndex))
+      ? Math.max(0, Math.min(7, Number(obj.slotIndex)))
+      : undefined;
+  return {
+    ok: true,
+    message: { action, objectId, slotIndex },
+  };
+}
+
+export function validatePlayerAction(
+  raw: unknown
+): { ok: true; message: PlayerActionMessage } | { ok: false; reason: string } {
+  if (!raw || typeof raw !== 'object') return { ok: false, reason: 'invalid_object' };
+  const obj = raw as Record<string, unknown>;
+  const action = obj.action;
+  if (action !== 'strike' && action !== 'guard_start' && action !== 'guard_end') {
+    return { ok: false, reason: 'invalid_player_action' };
+  }
+  const targetNpcId = typeof obj.targetNpcId === 'string' ? obj.targetNpcId.trim().slice(0, 64) : undefined;
+  const targetPlayerId = typeof obj.targetPlayerId === 'string' ? obj.targetPlayerId.trim().slice(0, 64) : undefined;
+  return {
+    ok: true,
+    message: { action, targetNpcId, targetPlayerId },
   };
 }

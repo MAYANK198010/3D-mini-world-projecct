@@ -72,6 +72,38 @@ export const GTAMinimap: React.FC<GTAMinimapProps> = ({
     ctx.fillStyle = '#07253b';
     ctx.fillRect(-600 - playerX * zoom, -600 - playerZ * zoom, (-70 - playerX) * zoom + 600, 1200);
 
+    // Sharu's Sovereign Empire Island (World's #1 Richest — larger gold-trimmed island at -260, -120)
+    ctx.fillStyle = '#a89668';
+    ctx.beginPath();
+    ctx.arc((-260 - playerX) * zoom, (-120 - playerZ) * zoom, 76 * zoom, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1e4d2b';
+    ctx.beginPath();
+    ctx.arc((-260 - playerX) * zoom, (-120 - playerZ) * zoom, 56 * zoom, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect((-292 - playerX) * zoom, (-136 - playerZ) * zoom, 36 * zoom, 32 * zoom);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect((-259 - playerX) * zoom, (-160 - playerZ) * zoom, 34 * zoom, 12 * zoom);
+    ctx.fillStyle = '#92400e';
+    ctx.fillRect((-188 - playerX) * zoom, (-124.5 - playerZ) * zoom, 24 * zoom, 9 * zoom);
+
+    // Sapu's Royal Estate Island (Billionaire Mogul — sapphire-trimmed island at -245, 125)
+    ctx.fillStyle = '#9e8e66';
+    ctx.beginPath();
+    ctx.arc((-245 - playerX) * zoom, (125 - playerZ) * zoom, 56 * zoom, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#1b4735';
+    ctx.beginPath();
+    ctx.arc((-245 - playerX) * zoom, (125 - playerZ) * zoom, 40 * zoom, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#38bdf8';
+    ctx.fillRect((-269 - playerX) * zoom, (113 - playerZ) * zoom, 26 * zoom, 24 * zoom);
+    ctx.fillStyle = '#475569';
+    ctx.fillRect((-246 - playerX) * zoom, (95 - playerZ) * zoom, 24 * zoom, 10 * zoom);
+    ctx.fillStyle = '#92400e';
+    ctx.fillRect((-191 - playerX) * zoom, (121.5 - playerZ) * zoom, 18 * zoom, 7 * zoom);
+
     // Beach strip
     ctx.fillStyle = '#827453';
     ctx.fillRect((-80 - playerX) * zoom, -600 - playerZ * zoom, 12 * zoom, 1200);

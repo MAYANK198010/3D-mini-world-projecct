@@ -15,6 +15,8 @@ import {
   GraphicsSettings,
   PerformanceSnapshot,
   ResolvedGraphicsTier,
+  SimulationMode,
+  MultiplayerDiagnosticsSnapshot,
 } from '../types';
 import { ParticleSystem } from './particles';
 import { gameAudio } from '../audio/soundEngine';
@@ -28,14 +30,19 @@ import {
   TIER_CONFIGS,
 } from './perfMonitor';
 import { RemotePlayerManager } from './remotePlayerManager';
-import { RemoteVehicleSnapshot } from './multiplayerClient';
 import {
-  INTERPOLATION_DELAY_MS,
-  MAX_EXTRAPOLATION_MS,
-  MAX_INTERPOLATION_DELAY_MS,
-  MIN_INTERPOLATION_DELAY_MS,
+  LocalAuthoritativePlayerSync,
+  RemoteInteractableSnapshot,
+  RemoteNpcHealthSnapshot,
+  RemoteVehicleSnapshot,
+} from './multiplayerClient';
+import { VehicleNetworkManager } from './vehicleNetworkManager';
+import { WorldInteractionManager } from './worldInteractionManager';
+import {
   SIM_FIXED_DT,
-  STALE_EXTRAPOLATION_CUTOFF_MS,
+  VehicleSeatResultMessage,
+  VehicleSnapshotMessage,
+  WorldInteractResultMessage,
 } from '../shared/protocol';
 
 interface AtmosphereKeyframe {
@@ -277,37 +284,26 @@ export class GTAScene {
   private titleCamAngle: number = 0;
 
   // React & Multiplayer hooks
+  public simulationMode: SimulationMode = 'OFFLINE';
   public onStatsUpdate?: (stats: PlayerStats) => void;
   public onPerformanceUpdate?: (snapshot: PerformanceSnapshot) => void;
   public onSimulationTick?: (dt: number) => void;
+  public onDriverSnapshotEmit?: (snap: VehicleSnapshotMessage) => void;
   private hudSyncAccum: number = 0;
   private lastHudSpeedKmh: number = -1;
   private lastHudPosX: number = NaN;
   private lastHudPosZ: number = NaN;
   private lastHudZone: string = '';
+  private lastHudHealth: number = -1;
+  private lastHudActive: boolean = true;
+  private lastHudVehicleSeat: number = -1;
+  private lastHudInteractKey: string = '';
+  private latestNetTelemetry: Partial<NetworkMetricsInput> = {};
 
-  // O(1) vehicle lookup map + timestamped snapshot-buffered remote vehicle interpolation
+  // Dedicated Multiplayer Vehicle Synchronization & World Interaction Managers
   private vehicleById = new Map<string, DriveableVehicle>();
-  private remoteVehicleInterpDelayMs: number = INTERPOLATION_DELAY_MS;
-  private remoteVehicleStates = new Map<
-    string,
-    {
-      driverSessionId: string;
-      samples: Array<{
-        t: number;
-        x: number;
-        y: number;
-        z: number;
-        vx: number;
-        vz: number;
-        yaw: number;
-        speed: number;
-        steer: number;
-        rotorRpm: number;
-      }>;
-      hasInitializedPos: boolean;
-    }
-  >();
+  public readonly vehicleNet = new VehicleNetworkManager();
+  public readonly worldInteraction = new WorldInteractionManager();
 
   private frameId: number = 0;
   private isDisposed: boolean = false;
@@ -537,25 +533,27 @@ export class GTAScene {
     this.scene.add(this.activeHeadlight);
     this.scene.add(this.headlightTarget);
 
-    // 8. Build GTA Open World + O(1) Vehicle ID index
+    // 8. Build GTA Open World + O(1) Vehicle ID index & Dedicated Vehicle Network Manager
     this.world = buildGTAWorld(this.scene);
     for (let i = 0; i < this.world.vehicles.length; i++) {
       this.vehicleById.set(this.world.vehicles[i].id, this.world.vehicles[i]);
     }
+    this.vehicleNet.registerVehicles(this.world.vehicles);
 
     // 9. Instantiate Particle System
     this.particleSystem = new ParticleSystem(this.scene);
 
-    // 9B. Instantiate Multiplayer Remote Player Renderer
+    // 9B. Instantiate Multiplayer Remote Player Renderer (attaches passengers directly to vehicle quaternion!)
     this.remotePlayers = new RemotePlayerManager(this.scene);
     this.remotePlayers.setVehicleTransformProvider((vehicleId) => {
       const v = this.vehicleById.get(vehicleId);
       if (!v) return null;
       return {
-        x: v.position.x,
-        y: v.position.y,
-        z: v.position.z,
+        x: v.group.position.x,
+        y: v.group.position.y,
+        z: v.group.position.z,
         yaw: v.heading,
+        quaternion: v.group.quaternion,
         type: v.type,
       };
     });
@@ -572,6 +570,33 @@ export class GTAScene {
     this.player.particleSystem = this.particleSystem;
     this.player.setControlMode(this.controlMode);
     this.player.syncClockFromCycle(this.timeCycle);
+
+    // Wire multi-seat vehicle, world furniture interaction, and offline NPC strike bridges
+    this.player.canEnterVehicle = (vehicleId, seatIndex) =>
+      this.vehicleNet.canEnterVehicleSeat(vehicleId, seatIndex);
+    this.player.buildNearbyVehicleSeatUI = (vehicle, localSeatIndex) =>
+      this.vehicleNet.buildSeatUI(vehicle, localSeatIndex);
+    this.player.setOfflineVehicleSeat = (vehicleId, seatIndex, occupied) =>
+      this.vehicleNet.setOfflineSeat(vehicleId, seatIndex, occupied);
+    this.player.findNearestInteractable = (pos) =>
+      this.worldInteraction.findNearestInteractable(pos);
+    this.player.getInteractableDef = (id) =>
+      this.worldInteraction.getDefinition(id);
+    this.player.getInteractableSlot = (id, slot) =>
+      this.worldInteraction.getSlotDef(id, slot);
+    this.player.occupyOfflineInteractable = (id, preferredSlot) =>
+      this.worldInteraction.occupyOffline(id, 'local', preferredSlot);
+    this.player.releaseOfflineInteractable = (id) =>
+      this.worldInteraction.releaseOffline(id, 'local');
+    this.player.onLocalStrikeHitCheck = (origin, fwdX, fwdZ, rangeM, damage) => {
+      if (this.simulationMode === 'OFFLINE') {
+        const res = this.world.npcSystem?.applyPlayerStrike(origin, fwdX, fwdZ, rangeM, damage, false);
+        return { hitNpcId: res?.hitNpcId ?? null };
+      }
+      const res = this.world.npcSystem?.applyPlayerStrike(origin, fwdX, fwdZ, rangeM, damage, true);
+      return { hitNpcId: res?.hitNpcId ?? null };
+    };
+
     this.scene.add(this.player.characterGroup);
 
     // Apply initial Graphics Settings (pixel ratio, shadows, far plane, particles, chunk streaming)
@@ -636,23 +661,17 @@ export class GTAScene {
   }
 
   public setRemoteInterpolationDelayMs(delayMs: number): void {
-    const clamped = Math.max(
-      MIN_INTERPOLATION_DELAY_MS,
-      Math.min(MAX_INTERPOLATION_DELAY_MS, delayMs)
-    );
-    this.remoteVehicleInterpDelayMs = clamped;
-    this.remotePlayers.setInterpolationDelayMs(clamped);
+    this.vehicleNet.setInterpolationDelayMs(delayMs);
+    this.remotePlayers.setInterpolationDelayMs(this.vehicleNet.getInterpolationDelayMs());
   }
 
   public resetRemoteInterpolationBuffers(): void {
     this.remotePlayers.resetBuffers();
-    for (const st of this.remoteVehicleStates.values()) {
-      st.samples.length = 0;
-      st.hasInitializedPos = false;
-    }
+    this.vehicleNet.resetInterpolationBuffers();
   }
 
   public updateNetworkTelemetry(metrics: Partial<NetworkMetricsInput>) {
+    this.latestNetTelemetry = { ...this.latestNetTelemetry, ...metrics };
     this.perfMonitor.updateNetworkMetrics(metrics);
     if (typeof metrics.interpDelayMs === 'number' && metrics.interpDelayMs > 0) {
       this.setRemoteInterpolationDelayMs(metrics.interpDelayMs);
@@ -777,167 +796,112 @@ export class GTAScene {
     }
   }
 
+  /**
+   * Explicit OFFLINE vs ONLINE simulation mode switch with complete state isolation & cleanup.
+   */
+  public setSimulationMode(mode: SimulationMode, localSessionId = 'local'): void {
+    const modeChanged = this.simulationMode !== mode;
+    this.simulationMode = mode;
+    this.player.simulationMode = mode;
+    this.vehicleNet.setSimulationMode(mode);
+    this.vehicleNet.setLocalSessionId(localSessionId);
+    this.worldInteraction.setSimulationMode(mode, localSessionId);
+
+    if (modeChanged || mode === 'OFFLINE') {
+      if (this.player.inVehicle) {
+        this.player.exitVehicle(false);
+      }
+      if (this.player.activeInteractable) {
+        this.player.exitInteractable(false);
+      }
+      this.remotePlayers.clearAll();
+      this.vehicleNet.resetAll();
+      this.worldInteraction.reset();
+      this.world.npcSystem?.resetAllHealth();
+    }
+  }
+
   public syncRemoteVehicles(snapshots: RemoteVehicleSnapshot[], localSessionId: string): void {
-    const seen = new Set<string>();
-    for (let i = 0; i < snapshots.length; i++) {
-      const snap = snapshots[i];
-      seen.add(snap.id);
-      // Do not overwrite the vehicle the local player is actively driving
-      if (
-        snap.driverSessionId === localSessionId ||
-        (this.player.inVehicle && this.player.activeVehicle?.id === snap.id)
-      ) {
-        this.remoteVehicleStates.delete(snap.id);
-        continue;
-      }
+    if (this.simulationMode !== 'ONLINE') return;
+    this.vehicleNet.ingestServerVehicles(
+      snapshots,
+      localSessionId,
+      this.player.inVehicle && this.player.activeVehicle ? this.player.activeVehicle.id : null,
+      this.player.vehicleSeatRole
+    );
+  }
 
-      let entry = this.remoteVehicleStates.get(snap.id);
-      if (snap.driverSessionId !== '' || entry) {
-        if (!entry) {
-          entry = {
-            driverSessionId: snap.driverSessionId,
-            samples: [],
-            hasInitializedPos: false,
-          };
-          this.remoteVehicleStates.set(snap.id, entry);
-        }
-        entry.driverSessionId = snap.driverSessionId;
-        entry.samples.push({
-          t: snap.receivedAtMs,
-          x: snap.x,
-          y: snap.y,
-          z: snap.z,
-          vx: snap.vx,
-          vz: snap.vz,
-          yaw: snap.yaw,
-          speed: snap.speed,
-          steer: snap.steer,
-          rotorRpm: snap.rotorRpm,
-        });
-        if (entry.samples.length > 16) {
-          entry.samples.splice(0, entry.samples.length - 16);
-        }
-      }
+  public applyVehicleSeatResult(res: VehicleSeatResultMessage, localSessionId: string): void {
+    if (res.accepted) {
+      this.vehicleNet.applySeatConfirmation(
+        res.vehicleId,
+        res.seatIndex,
+        res.seatRole,
+        res.ownerEpoch,
+        localSessionId
+      );
     }
+    this.player.applySeatResult(res, this.world.vehicles);
+  }
 
-    for (const id of Array.from(this.remoteVehicleStates.keys())) {
-      if (!seen.has(id)) {
-        this.remoteVehicleStates.delete(id);
-      }
-    }
+  public syncServerInteractables(entries: RemoteInteractableSnapshot[]): void {
+    if (this.simulationMode !== 'ONLINE') return;
+    this.worldInteraction.syncFromServer(entries);
+  }
+
+  public applyWorldInteractResult(res: WorldInteractResultMessage): void {
+    this.player.applyWorldInteractResult(res);
+  }
+
+  public syncLocalAuthoritativePlayer(sync: LocalAuthoritativePlayerSync): void {
+    if (this.simulationMode !== 'ONLINE') return;
+    this.player.syncAuthoritativePlayerState(sync, this.world.vehicles);
+  }
+
+  public syncServerNpcHealth(snapshots: RemoteNpcHealthSnapshot[]): void {
+    if (this.simulationMode !== 'ONLINE') return;
+    this.world.npcSystem?.syncServerNpcHealth(snapshots);
   }
 
   public clearRemoteVehicles(): void {
-    this.remoteVehicleStates.clear();
+    this.vehicleNet.resetAll();
   }
 
   public isVehicleOccupiedByRemote(vehicleId: string): boolean {
-    const state = this.remoteVehicleStates.get(vehicleId);
-    return Boolean(state && state.driverSessionId !== '');
+    return !this.vehicleNet.canEnterVehicleSeat(vehicleId);
   }
 
-  private updateRemoteVehicles(deltaSec: number, nowMs: number): void {
-    if (this.remoteVehicleStates.size === 0) return;
-    const dt = Math.min(0.1, Math.max(0.001, deltaSec));
-    const renderTime = nowMs - this.remoteVehicleInterpDelayMs;
-
-    for (const [id, st] of this.remoteVehicleStates.entries()) {
-      const v = this.vehicleById.get(id);
-      if (!v || st.samples.length === 0) continue;
-      if (this.player.inVehicle && this.player.activeVehicle?.id === id) continue;
-
-      const samples = st.samples;
-      let targetX = v.position.x;
-      let targetY = v.position.y;
-      let targetZ = v.position.z;
-      let targetYaw = v.heading;
-      let speed = 0;
-      let steer = 0;
-      let rotorRpm = 0;
-
-      if (samples.length === 1 || renderTime <= samples[0].t) {
-        const s = samples[0];
-        targetX = s.x;
-        targetY = s.y;
-        targetZ = s.z;
-        targetYaw = s.yaw;
-        speed = s.speed;
-        steer = s.steer;
-        rotorRpm = s.rotorRpm;
-      } else if (renderTime >= samples[samples.length - 1].t) {
-        const last = samples[samples.length - 1];
-        const ageMs = Math.max(0, renderTime - last.t);
-        const isStale = ageMs > STALE_EXTRAPOLATION_CUTOFF_MS;
-        const extrapSec = isStale ? 0 : Math.min(MAX_EXTRAPOLATION_MS, ageMs) / 1000;
-        targetX = last.x + last.vx * extrapSec;
-        targetY = last.y;
-        targetZ = last.z + last.vz * extrapSec;
-        targetYaw = last.yaw;
-        speed = isStale ? 0 : last.speed;
-        steer = last.steer;
-        rotorRpm = last.rotorRpm;
-      } else {
-        for (let i = 0; i < samples.length - 1; i++) {
-          const a = samples[i];
-          const b = samples[i + 1];
-          if (renderTime >= a.t && renderTime <= b.t) {
-            const span = Math.max(1, b.t - a.t);
-            const alpha = (renderTime - a.t) / span;
-            targetX = a.x + (b.x - a.x) * alpha;
-            targetY = a.y + (b.y - a.y) * alpha;
-            targetZ = a.z + (b.z - a.z) * alpha;
-            const yawDiff = ((b.yaw - a.yaw + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-            targetYaw = a.yaw + yawDiff * alpha;
-            speed = a.speed + (b.speed - a.speed) * alpha;
-            steer = a.steer + (b.steer - a.steer) * alpha;
-            rotorRpm = a.rotorRpm + (b.rotorRpm - a.rotorRpm) * alpha;
-            break;
-          }
-        }
-      }
-
-      const dist = Math.hypot(targetX - v.position.x, targetZ - v.position.z);
-      if (!st.hasInitializedPos || dist > 25) {
-        v.position.set(targetX, targetY, targetZ);
-        v.heading = targetYaw;
-        st.hasInitializedPos = true;
-      } else {
-        v.position.x = THREE.MathUtils.damp(v.position.x, targetX, 18, dt);
-        v.position.y = THREE.MathUtils.damp(v.position.y, targetY, 18, dt);
-        v.position.z = THREE.MathUtils.damp(v.position.z, targetZ, 18, dt);
-        const yawDiff = ((targetYaw - v.heading + Math.PI * 3) % (Math.PI * 2)) - Math.PI;
-        v.heading += yawDiff * (1 - Math.exp(-18 * dt));
-      }
-
-      v.speed = speed;
-      v.steerAngle = steer;
-      v.group.position.copy(v.position);
-      v.group.rotation.y = v.heading;
-
-      // Animate spinning wheels & steering on remotely driven land vehicles
-      if (v.wheels && v.wheels.length > 0 && Math.abs(speed) > 0.1) {
-        const wheelSpin = speed * dt * 2.2;
-        for (let i = 0; i < v.wheels.length; i++) {
-          v.wheels[i].rotation.x += wheelSpin;
-        }
-      }
-      if (v.frontLeftSteerPivot) v.frontLeftSteerPivot.rotation.y = -steer;
-      if (v.frontRightSteerPivot) v.frontRightSteerPivot.rotation.y = -steer;
-      if (v.forkPivot) v.forkPivot.rotation.y = -steer;
-
-      // Animate spinning helicopter blades when remotely flown
-      if (v.type === 'helicopter') {
-        v.rotorRpm = THREE.MathUtils.damp(v.rotorRpm ?? 0, rotorRpm, 4, dt);
-        v.rotorAngle = (v.rotorAngle ?? 0) + ((v.rotorRpm ?? 0) * ((Math.PI * 2) / 60)) * dt;
-        if (v.mainRotor) v.mainRotor.rotation.y = v.rotorAngle;
-        if (v.tailRotor) v.tailRotor.rotation.z = v.rotorAngle * 4.5;
-      }
-
-      // Release entry once parked and converged
-      if (st.driverSessionId === '' && Math.abs(speed) < 0.08 && dist < 0.15) {
-        this.remoteVehicleStates.delete(id);
-      }
-    }
+  public getMultiplayerDiagnostics(): MultiplayerDiagnosticsSnapshot {
+    const perf = this.perfMonitor.getSnapshot(this.renderer, this.graphicsSettings.fpsCap);
+    const localVehicleId =
+      this.player.inVehicle && this.player.activeVehicle ? this.player.activeVehicle.id : null;
+    const vDiag = this.vehicleNet.getDiagnosticsSummary(localVehicleId);
+    return {
+      simulationMode: this.simulationMode,
+      fps: perf.fps,
+      frameTimeMs: perf.frameTimeMs,
+      pingMs: this.latestNetTelemetry.pingMs ?? 0,
+      jitterMs: this.latestNetTelemetry.jitterMs ?? 0,
+      txMsgPerSec: Math.round((this.latestNetTelemetry.txKbps ?? 0) * 10),
+      rxMsgPerSec: Math.round((this.latestNetTelemetry.rxKbps ?? 0) * 10),
+      txKbps: this.latestNetTelemetry.txKbps ?? 0,
+      rxKbps: this.latestNetTelemetry.rxKbps ?? 0,
+      connectedPlayers: (this.latestNetTelemetry.remotePlayers ?? 0) + 1,
+      activeVehicles: vDiag.activeVehicles,
+      localVehicleId,
+      localVehicleOwner: vDiag.localVehicleOwner,
+      localSeatRole: this.player.vehicleSeatRole,
+      avgBufferOccupancy: vDiag.avgBufferOccupancy,
+      interpolationDelayMs: Math.round(this.vehicleNet.getInterpolationDelayMs()),
+      predictionErrorM: vDiag.predictionErrorM,
+      droppedSnapshots: vDiag.droppedSnapshots,
+      staleSnapshots: vDiag.staleSnapshots,
+      activePhysicsBodies:
+        (this.player.inVehicle && this.player.vehicleSeatRole === 'driver' ? 1 : 0) +
+        (this.player.health.isActive && !this.player.inVehicle ? 1 : 0),
+      duplicateEntityWarnings: vDiag.duplicateEntityWarnings,
+      inactiveNpcCount: this.world.npcSystem?.getInactiveCount() ?? 0,
+    };
   }
 
   private onResize = () => {
@@ -1037,6 +1001,14 @@ export class GTAScene {
 
         if (this.gameMode === 'playing') {
           this.player.update(SIM_FIXED_DT, this.world.vehicles, this.world.doors);
+          if (this.simulationMode === 'ONLINE' && this.onDriverSnapshotEmit) {
+            this.vehicleNet.tickDriverPublisher(
+              SIM_FIXED_DT,
+              this.player.inVehicle ? this.player.activeVehicle : null,
+              this.player.vehicleSeatRole,
+              this.onDriverSnapshotEmit
+            );
+          }
           this.onSimulationTick?.(SIM_FIXED_DT);
         } else if (this.gameMode === 'title' || this.gameMode === 'lobby') {
           this.player.updateIdleAvatar(SIM_FIXED_DT);
@@ -1065,10 +1037,17 @@ export class GTAScene {
       }
       const simWorkMs = performance.now() - simStartMs;
 
-      // 2. Render-rate remote multiplayer vehicle & peer interpolation + velocity-aware chunk streaming
+      // 2. Render-rate remote multiplayer vehicle & peer interpolation (ONLY in ONLINE mode!)
       const remoteStartMs = performance.now();
-      this.updateRemoteVehicles(renderDeltaSec, nowMs);
-      this.remotePlayers.update(renderDeltaSec, nowMs, this.camera.position);
+      if (this.simulationMode === 'ONLINE') {
+        this.vehicleNet.updateRemoteVehicles(
+          renderDeltaSec,
+          nowMs,
+          this.player.inVehicle && this.player.activeVehicle ? this.player.activeVehicle.id : null,
+          this.player.vehicleSeatRole
+        );
+        this.remotePlayers.update(renderDeltaSec, nowMs, this.camera.position);
+      }
       const remoteUpdateMs = performance.now() - remoteStartMs;
 
       const focusPos =
@@ -1089,10 +1068,16 @@ export class GTAScene {
       );
       this.perfMonitor.setActiveChunks(this.world.chunkStreamer.getActiveChunkCount());
 
-      // 3. Throttled React HUD sync (reduces idle React tree reconciliations on low-end devices)
+      // 3. Throttled React HUD sync (immediate on health/seat/interact transitions, throttled otherwise)
       if (this.gameMode === 'playing' && this.onStatsUpdate) {
         this.hudSyncAccum += renderDeltaSec;
         const speedKmh = Math.round(this.player.stats.speedKmh);
+        const interactKey = `${this.player.stats.nearInteractable?.objectId ?? ''}:${this.player.stats.activeInteractable?.objectId ?? ''}:${this.player.stats.nearbyVehicleSeatUI?.vehicleId ?? ''}:${this.player.stats.actionState ?? ''}`;
+        const criticalChange =
+          this.player.stats.health !== this.lastHudHealth ||
+          Boolean(this.player.stats.isActive) !== this.lastHudActive ||
+          (this.player.stats.vehicleSeatIndex ?? -1) !== this.lastHudVehicleSeat ||
+          interactKey !== this.lastHudInteractKey;
         const movedEnough =
           Math.abs(this.player.playerPosition.x - this.lastHudPosX) > 0.35 ||
           Math.abs(this.player.playerPosition.z - this.lastHudPosZ) > 0.35 ||
@@ -1100,13 +1085,17 @@ export class GTAScene {
           this.player.stats.zoneName !== this.lastHudZone;
         const baseInterval =
           this.resolvedTier === 'ultra_low' || this.resolvedTier === 'low' || this.isMobileDevice ? 0.12 : 0.085;
-        const hudInterval = movedEnough ? baseInterval : 0.25;
+        const hudInterval = criticalChange ? 0.03 : movedEnough ? baseInterval : 0.25;
         if (this.hudSyncAccum >= hudInterval) {
           this.hudSyncAccum = 0;
           this.lastHudSpeedKmh = speedKmh;
           this.lastHudPosX = this.player.playerPosition.x;
           this.lastHudPosZ = this.player.playerPosition.z;
           this.lastHudZone = this.player.stats.zoneName;
+          this.lastHudHealth = this.player.stats.health;
+          this.lastHudActive = Boolean(this.player.stats.isActive);
+          this.lastHudVehicleSeat = this.player.stats.vehicleSeatIndex ?? -1;
+          this.lastHudInteractKey = interactKey;
           this.onStatsUpdate({ ...this.player.stats });
         }
       }

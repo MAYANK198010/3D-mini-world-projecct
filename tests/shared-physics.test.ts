@@ -11,6 +11,8 @@ import {
   getDistanceOutsideCoast,
   getTerrainElevation,
   getWaveHeight,
+  SHARU_ISLAND,
+  SAPU_ISLAND,
 } from '../src/shared/terrainMath';
 import {
   cloneSimState,
@@ -197,4 +199,21 @@ test('On-foot forward and strafe directions match Three.js right-handed camera y
   }
   assert.ok(right.x > 1.0, `Expected strafe right (D) at yaw=PI to move toward +X, got x=${right.x}`);
   assert.ok(Math.abs(right.z) < 0.05, `Expected pure right strafe with ~0 Z drift, got z=${right.z}`);
+});
+
+test('Sharu and Sapu billionaire islands are separate dry islands with Sharu larger and richer', () => {
+  assert.ok(SHARU_ISLAND.radius > SAPU_ISLAND.radius, 'Sharu island must be larger than Sapu island');
+  assert.ok(SHARU_ISLAND.plateauY > SAPU_ISLAND.plateauY, 'Sharu island plateau should stand grander');
+
+  // Centers are dry land at their exact estate plateau heights
+  assert.equal(getDistanceOutsideCoast(SHARU_ISLAND.x, SHARU_ISLAND.z), 0);
+  assert.equal(getDistanceOutsideCoast(SAPU_ISLAND.x, SAPU_ISLAND.z), 0);
+  assert.equal(getTerrainElevation(SHARU_ISLAND.x, SHARU_ISLAND.z), SHARU_ISLAND.plateauY);
+  assert.equal(getTerrainElevation(SAPU_ISLAND.x, SAPU_ISLAND.z), SAPU_ISLAND.plateauY);
+
+  // Open sea channel separates Sharu's island from Sapu's island & mainland
+  const midX = (SHARU_ISLAND.x + SAPU_ISLAND.x) * 0.5;
+  const midZ = (SHARU_ISLAND.z + SAPU_ISLAND.z) * 0.5;
+  assert.ok(getDistanceOutsideCoast(midX, midZ) > 30, 'Islands must be separated by open ocean');
+  assert.equal(clampToCoastalBarrier(midX, midZ).hitBoundary, false, 'Sea channel between islands must be navigable');
 });

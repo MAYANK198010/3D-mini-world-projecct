@@ -13,6 +13,13 @@ import {
   createCharacterShadowDisc,
 } from './characterAssets';
 import { GraphicsQuality } from '../types';
+import {
+  DEFAULT_MAX_HEALTH,
+  findNearestUnobstructedPosition,
+  HealthComponent,
+  NPC_RESPAWN_DELAY_MS,
+  NpcRespawnScheduler,
+} from '../shared/healthSystem';
 
 export type NPCJobType = 'walk' | 'run' | 'sit' | 'work' | 'observe';
 
@@ -42,6 +49,12 @@ interface AutonomousNPC {
   zoneId: string;
   group: THREE.Group;
   shadowDisc: THREE.Mesh;
+  healthBarSprite: THREE.Sprite;
+  healthBarCanvas: HTMLCanvasElement;
+  healthBarTex: THREE.CanvasTexture;
+  lastRenderedHp: number;
+  health: HealthComponent;
+  lastValidPos: THREE.Vector3;
   position: THREE.Vector3;
   yaw: number;
   speed: number;
@@ -163,6 +176,30 @@ function buildBenchWithSeats(
 
 export interface NPCWorkSystemResult {
   update: (time: number, delta: number, playerPos: THREE.Vector3, quality?: GraphicsQuality) => void;
+  applyPlayerStrike: (
+    origin: THREE.Vector3,
+    forwardX: number,
+    forwardZ: number,
+    rangeM: number,
+    damage: number,
+    isOnlineMode: boolean
+  ) => { hitNpcId: string; remainingHealth: number; becameInactive: boolean } | null;
+  syncServerNpcHealth: (
+    snapshots: Array<{
+      id: string;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      health: number;
+      maxHealth: number;
+      healthVersion: number;
+      isActive: boolean;
+      respawnAtMs: number;
+    }>
+  ) => void;
+  getInactiveCount: () => number;
+  resetAllHealth: () => void;
 }
 
 /**
@@ -539,6 +576,29 @@ export function buildNPCWorkSystem(
     npc.lastProgressPos.copy(npc.position);
   };
 
+  const respawnScheduler = new NpcRespawnScheduler(NPC_RESPAWN_DELAY_MS);
+  const npcById = new Map<string, AutonomousNPC>();
+
+  const drawNpcHealthBar = (canvas: HTMLCanvasElement, hp: number, maxHp: number) => {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const ratio = Math.max(0, Math.min(1, hp / Math.max(1, maxHp)));
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.82)';
+    ctx.beginPath();
+    ctx.roundRect(4, 6, canvas.width - 8, canvas.height - 12, 8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    const fillW = Math.max(0, (canvas.width - 16) * ratio);
+    ctx.fillStyle = ratio > 0.6 ? '#22c55e' : ratio > 0.3 ? '#facc15' : '#ef4444';
+    ctx.beginPath();
+    ctx.roundRect(8, 10, fillW, canvas.height - 20, 5);
+    ctx.fill();
+  };
+
   npcSpecs.forEach((spec, idx) => {
     const zone = zones.get(spec.zoneId);
     if (!zone) return;
@@ -549,6 +609,21 @@ export function buildNPCWorkSystem(
     group.position.set(spec.x, y, spec.z);
     const shadowDisc = createCharacterShadowDisc();
     group.add(shadowDisc);
+
+    // Lightweight proximity-culled health bar sprite (only visible when damaged & nearby)
+    const hpCanvas = document.createElement('canvas');
+    hpCanvas.width = 128;
+    hpCanvas.height = 28;
+    drawNpcHealthBar(hpCanvas, DEFAULT_MAX_HEALTH, DEFAULT_MAX_HEALTH);
+    const hpTex = new THREE.CanvasTexture(hpCanvas);
+    hpTex.colorSpace = THREE.SRGBColorSpace;
+    const hpMat = new THREE.SpriteMaterial({ map: hpTex, transparent: true, depthTest: false });
+    const hpSprite = new THREE.Sprite(hpMat);
+    hpSprite.position.set(0, 2.25, 0);
+    hpSprite.scale.set(1.2, 0.24, 1);
+    hpSprite.visible = false;
+    group.add(hpSprite);
+
     worldGroup.add(group);
 
     const npc: AutonomousNPC = {
@@ -557,6 +632,12 @@ export function buildNPCWorkSystem(
       zoneId: spec.zoneId,
       group,
       shadowDisc,
+      healthBarSprite: hpSprite,
+      healthBarCanvas: hpCanvas,
+      healthBarTex: hpTex,
+      lastRenderedHp: DEFAULT_MAX_HEALTH,
+      health: new HealthComponent(DEFAULT_MAX_HEALTH),
+      lastValidPos: new THREE.Vector3(spec.x, y, spec.z),
       position: new THREE.Vector3(spec.x, y, spec.z),
       yaw: (idx * 1.1) % (Math.PI * 2),
       speed: 0,
@@ -577,9 +658,9 @@ export function buildNPCWorkSystem(
     };
 
     assignRandomJob(npc, spec.initialJob);
-    // Start initial seated NPCs already near/on their bench so the world feels immediately lived-in!
     if (spec.initialJob === 'sit' && npc.reservedSeat) {
       npc.position.copy(npc.reservedSeat.seatPos);
+      npc.lastValidPos.copy(npc.position);
       npc.yaw = npc.reservedSeat.facingYaw;
       npc.subState = 'performing';
       group.position.copy(npc.position);
@@ -587,7 +668,7 @@ export function buildNPCWorkSystem(
     }
 
     npcs.push(npc);
-    // Defer heavy GLB character downloads until this NPC actually enters active player proximity!
+    npcById.set(npc.id, npc);
   });
 
   // 4. Per-Frame Autonomous NPC Routine, Locomotion & Biomechanical Gait Update (Quality-Aware LOD)
@@ -619,6 +700,38 @@ export function buildNPCWorkSystem(
         ? 3025
         : 999999;
 
+    // Centralized 60-second automatic NPC respawn tick (offline authoritative)
+    const nowWallMs = Date.now();
+    const readyRespawns = respawnScheduler.tick(nowWallMs, (lx, ly, lz) =>
+      findNearestUnobstructedPosition(
+        lx,
+        ly,
+        lz,
+        (cx, cy, cz) => {
+          for (let c = 0; c < colliders.length; c++) {
+            const b = colliders[c];
+            if (cy + 0.2 < b.max.y && cy + 1.7 > b.min.y && cx >= b.min.x - 0.5 && cx <= b.max.x + 0.5 && cz >= b.min.z - 0.5 && cz <= b.max.z + 0.5) {
+              return true;
+            }
+          }
+          return false;
+        },
+        (cx, cz) => getTerrainElevation(cx, cz)
+      )
+    );
+    for (let r = 0; r < readyRespawns.length; r++) {
+      const item = readyRespawns[r];
+      const npc = npcById.get(item.npcId);
+      if (!npc) continue;
+      npc.health.respawn();
+      npc.position.set(item.x, item.y, item.z);
+      npc.lastValidPos.copy(npc.position);
+      npc.yaw = item.yaw;
+      npc.group.position.copy(npc.position);
+      npc.group.rotation.y = npc.yaw;
+      assignRandomJob(npc);
+    }
+
     for (let i = 0; i < npcs.length; i++) {
       const npc = npcs[i];
       const zone = zones.get(npc.zoneId);
@@ -634,6 +747,18 @@ export function buildNPCWorkSystem(
         continue;
       }
       npc.group.visible = true;
+
+      // Update proximity-culled NPC health bar (visible only when damaged & within 28m)
+      const showHpBar =
+        npc.health.isActive &&
+        npc.health.currentHealth < npc.health.maxHealth &&
+        distPlayerSq < 28 * 28;
+      npc.healthBarSprite.visible = showHpBar;
+      if (showHpBar && npc.lastRenderedHp !== npc.health.currentHealth) {
+        npc.lastRenderedHp = npc.health.currentHealth;
+        drawNpcHealthBar(npc.healthBarCanvas, npc.health.currentHealth, npc.health.maxHealth);
+        npc.healthBarTex.needsUpdate = true;
+      }
 
       // Proximity-triggered lazy GLB load (avoids downloading distant zone character models at startup)
       if (!npc.instance && !npcModelRequested.has(npc.id)) {
@@ -658,6 +783,33 @@ export function buildNPCWorkSystem(
         dt = Math.min(baseDt * 2, 0.08);
       }
 
+      // Inactive NPC (0 HP): rest peacefully on ground until 60s automatic respawn
+      if (!npc.health.isActive) {
+        npc.speed = 0;
+        npc.shadowDisc.visible = false;
+        npc.group.position.copy(npc.position);
+        npc.group.rotation.y = npc.yaw;
+        if (npc.instance) {
+          applyCharacterPose(
+            npc.instance,
+            {
+              mode: 'inactive',
+              time: time + npc.phaseOffset,
+              walkCycle: npc.walkCycle,
+              speedRatio: 0,
+              isSprinting: false,
+              slopeLean: 0,
+              steerAngle: 0,
+              landingImpact: 0,
+              lookYaw: 0,
+              workVariant: npc.workVariant,
+            },
+            dt
+          );
+        }
+        continue;
+      }
+
       let poseMode: CharacterPoseMode = 'idle';
       let lookYaw = 0;
       let slopeLean = 0;
@@ -668,7 +820,6 @@ export function buildNPCWorkSystem(
         const dist = Math.hypot(dx, dz);
 
         if (dist < 0.42) {
-          // Arrived at waypoint / work station / bench!
           npc.speed = THREE.MathUtils.damp(npc.speed, 0, 14, dt);
           if (npc.job === 'sit' && npc.reservedSeat) {
             npc.subState = 'performing';
@@ -677,16 +828,13 @@ export function buildNPCWorkSystem(
           } else if (npc.job === 'work') {
             npc.subState = 'performing';
           } else {
-            // Reached walk/run destination — brief natural breather before next random job
             npc.subState = 'performing';
             npc.job = 'observe';
           }
         } else {
-          // Desired steering vector toward target
           let dirX = dx / dist;
           let dirZ = dz / dist;
 
-          // Smooth personal-space avoidance around the player and nearby NPCs (zero ghost-clipping!)
           if (distPlayerSq < 3.2 && distPlayerSq > 0.01) {
             const pDist = Math.sqrt(distPlayerSq);
             const push = (1.8 - pDist) / 1.8;
@@ -696,6 +844,7 @@ export function buildNPCWorkSystem(
           for (let j = 0; j < npcs.length; j++) {
             if (i === j) continue;
             const other = npcs[j];
+            if (!other.health.isActive) continue;
             const ox = npc.position.x - other.position.x;
             const oz = npc.position.z - other.position.z;
             const odSq = ox * ox + oz * oz;
@@ -713,7 +862,6 @@ export function buildNPCWorkSystem(
             dirZ /= dirLen;
           }
 
-          // Smooth deceleration into final 1.8m of target
           const arriveFactor = dist < 1.8 ? Math.max(0.32, dist / 1.8) : 1.0;
           const desiredSpeed = npc.moveSpeed * arriveFactor;
           npc.speed = THREE.MathUtils.damp(npc.speed, desiredSpeed, 8.5, dt);
@@ -729,7 +877,6 @@ export function buildNPCWorkSystem(
           const curY = npc.position.y;
           const npcRadius = 0.46;
 
-          // Solid obstacle collision resolution against trees, benches, boulders & walls
           for (let pass = 0; pass < 2; pass++) {
             for (let c = 0; c < colliders.length; c++) {
               const box = colliders[c];
@@ -755,14 +902,13 @@ export function buildNPCWorkSystem(
           const nextY = sampleZoneY(zone, nextX, nextZ);
 
           npc.position.set(nextX, THREE.MathUtils.damp(curY, nextY, 14, dt), nextZ);
+          npc.lastValidPos.copy(npc.position);
           slopeLean = THREE.MathUtils.clamp((nextY - curY) / Math.max(0.05, npc.speed * dt), -0.25, 0.35);
 
-          // Lock stride cycle frequency to actual ground speed so feet NEVER skate!
           const strideFreq = npc.isRunningJob ? 2.85 : 3.35;
           npc.walkCycle += npc.speed * strideFreq * dt;
           poseMode = 'move';
 
-          // Anti-stuck safeguard: if blocked for >3.5s, smoothly pick a fresh job
           npc.stuckTimer += dt;
           if (npc.stuckTimer > 3.5) {
             if (npc.position.distanceToSquared(npc.lastProgressPos) < 0.35) {
@@ -774,12 +920,10 @@ export function buildNPCWorkSystem(
           }
         }
       } else {
-        // Performing current job: sitting on bench, working/inspecting, or observing
         npc.speed = THREE.MathUtils.damp(npc.speed, 0, 14, dt);
         npc.jobTimer -= dt;
 
         if (npc.job === 'sit' && npc.reservedSeat) {
-          // Stay cleanly seated on bench cushion facing outward; gently turn head toward nearby player
           npc.position.lerp(npc.reservedSeat.seatPos, Math.min(1, dt * 8));
           let yDiff = npc.reservedSeat.facingYaw - npc.yaw;
           while (yDiff > Math.PI) yDiff -= Math.PI * 2;
@@ -794,14 +938,13 @@ export function buildNPCWorkSystem(
           }
 
           if (npc.jobTimer <= 0) {
-            // Stand up cleanly right in front of the bench before walking off!
             npc.position.copy(npc.reservedSeat.approachPos);
+            npc.lastValidPos.copy(npc.position);
             assignRandomJob(npc);
           }
         } else {
-          // Working or Observing: react to nearby player (turn to greet / wave!)
           let targetFacing = npc.targetYaw;
-          const playerVeryNear = distPlayerSq < 56; // within 7.5m
+          const playerVeryNear = distPlayerSq < 56;
 
           if (playerVeryNear) {
             targetFacing = Math.atan2(dxP, dzP);
@@ -858,5 +1001,127 @@ export function buildNPCWorkSystem(
     }
   };
 
-  return { update };
+  const applyPlayerStrike = (
+    origin: THREE.Vector3,
+    forwardX: number,
+    forwardZ: number,
+    rangeM: number,
+    damage: number,
+    isOnlineMode: boolean
+  ): { hitNpcId: string; remainingHealth: number; becameInactive: boolean } | null => {
+    let bestNpc: AutonomousNPC | null = null;
+    let bestDist = rangeM;
+
+    for (let i = 0; i < npcs.length; i++) {
+      const npc = npcs[i];
+      if (!npc.health.isActive) continue;
+      const dx = npc.position.x - origin.x;
+      const dz = npc.position.z - origin.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > bestDist) continue;
+      // Forward hemisphere check (or very close <1.4m)
+      if (dist > 1.4) {
+        const dot = (dx * forwardX + dz * forwardZ) / dist;
+        if (dot < 0.1) continue;
+      }
+      bestDist = dist;
+      bestNpc = npc;
+    }
+
+    if (!bestNpc) return null;
+
+    if (isOnlineMode) {
+      // In online mode, server is authoritative — return hit target ID so client notifies server
+      return {
+        hitNpcId: bestNpc.id,
+        remainingHealth: bestNpc.health.currentHealth,
+        becameInactive: false,
+      };
+    }
+
+    const nowMs = Date.now();
+    const res = bestNpc.health.applyDamage(damage, nowMs);
+    if (res.becameInactive) {
+      releaseSeat(bestNpc);
+      respawnScheduler.schedule(
+        bestNpc.id,
+        bestNpc.modelId,
+        bestNpc.lastValidPos.x,
+        bestNpc.lastValidPos.y,
+        bestNpc.lastValidPos.z,
+        bestNpc.yaw,
+        nowMs
+      );
+    }
+    return {
+      hitNpcId: bestNpc.id,
+      remainingHealth: res.health,
+      becameInactive: res.becameInactive,
+    };
+  };
+
+  const syncServerNpcHealth = (
+    snapshots: Array<{
+      id: string;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      health: number;
+      maxHealth: number;
+      healthVersion: number;
+      isActive: boolean;
+      respawnAtMs: number;
+    }>
+  ) => {
+    const nowMs = Date.now();
+    for (let i = 0; i < snapshots.length; i++) {
+      const s = snapshots[i];
+      const npc = npcById.get(s.id);
+      if (!npc) continue;
+      const res = npc.health.applyAuthoritativeState(
+        s.health,
+        s.maxHealth,
+        s.isActive,
+        s.healthVersion,
+        nowMs
+      );
+      if (res.becameInactive) {
+        releaseSeat(npc);
+      } else if (res.becameActive) {
+        npc.position.set(s.x, s.y, s.z);
+        npc.lastValidPos.copy(npc.position);
+        npc.yaw = s.yaw;
+        npc.group.position.copy(npc.position);
+        npc.group.rotation.y = npc.yaw;
+        assignRandomJob(npc);
+      }
+    }
+  };
+
+  const getInactiveCount = (): number => {
+    let count = 0;
+    for (let i = 0; i < npcs.length; i++) {
+      if (!npcs[i].health.isActive) count++;
+    }
+    return count;
+  };
+
+  const resetAllHealth = () => {
+    respawnScheduler.clear();
+    for (let i = 0; i < npcs.length; i++) {
+      const npc = npcs[i];
+      npc.health.reset();
+      npc.lastRenderedHp = DEFAULT_MAX_HEALTH;
+      npc.healthBarSprite.visible = false;
+    }
+  };
+
+  return {
+    update,
+    applyPlayerStrike,
+    syncServerNpcHealth,
+    getInactiveCount,
+    resetAllHealth,
+  };
 }

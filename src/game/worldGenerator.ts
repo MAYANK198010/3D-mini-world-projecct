@@ -22,7 +22,10 @@ import {
   getWaveHeight,
   getDistanceOutsideCoast,
   getTerrainElevation,
+  SHARU_ISLAND,
+  SAPU_ISLAND,
 } from '../shared/terrainMath';
+import { buildBillionaireIslands } from './billionaireIslands';
 import { SpatialColliderGrid } from '../shared/spatialGrid';
 import { AssetRegistry, partitionAndBatchStaticWorld } from './assetRegistry';
 import { WorldChunkStreamer } from './chunkStreamer';
@@ -72,6 +75,7 @@ export interface WorldProps {
   updateWaves?: (time: number, delta: number) => void;
   updateFish?: (time: number, delta: number) => void;
   updateNPCs?: (time: number, delta: number, playerPos: THREE.Vector3, quality?: GraphicsQuality) => void;
+  npcSystem?: ReturnType<typeof buildNPCWorkSystem>;
   updateSeaAtmosphere?: (
     sunDir: THREE.Vector3,
     sunColor: THREE.Color,
@@ -499,8 +503,14 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
   for (let i = 0; i < pos.count; i++) {
     const wx = pos.getX(i) + 10;
     const wz = pos.getZ(i) + 5;
-    // Tuck terrain slightly beneath extended parkland past x > 165 to prevent any seam overlap
-    const elev = wx > 168 ? getTerrainElevation(wx, wz) - 0.35 : getTerrainElevation(wx, wz);
+    // Tuck terrain slightly beneath extended parkland (x > 168) and dedicated Sharu/Sapu island meshes (x < -145)
+    let elev = wx > 168 ? getTerrainElevation(wx, wz) - 0.35 : getTerrainElevation(wx, wz);
+    if (
+      Math.hypot(wx - SHARU_ISLAND.x, wz - SHARU_ISLAND.z) < SHARU_ISLAND.radius + 22 ||
+      Math.hypot(wx - SAPU_ISLAND.x, wz - SAPU_ISLAND.z) < SAPU_ISLAND.radius + 22
+    ) {
+      elev = -4.5;
+    }
     pos.setY(i, elev);
   }
   terrainGeo.computeVertexNormals();
@@ -561,7 +571,7 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
       vec4 worldPosition = modelMatrix * vec4(position, 1.0);
       float baseY = modelMatrix[3].y;
 
-      // Exact match to getDistanceOutsideCoast(): City Rect1 union Extended Eastern Valley Rect2
+      // Exact match to getDistanceOutsideCoast(): City Rect1 union Eastern Valley Rect2 union Sharu & Sapu Islands
       float dX1 = max(max(-68.0 - worldPosition.x, worldPosition.x - 160.0), 0.0);
       float dZ1 = max(max(-190.0 - worldPosition.z, worldPosition.z - 200.0), 0.0);
       float d1 = max(dX1, dZ1);
@@ -570,7 +580,10 @@ export function buildGTAWorld(scene: THREE.Scene): WorldProps {
       float dZ2 = max(max(-2800.0 - worldPosition.z, worldPosition.z - 2800.0), 0.0);
       float d2 = max(dX2, dZ2);
 
-      float coastDist = min(d1, d2);
+      float dSharu = max(0.0, length(worldPosition.xz - vec2(-260.0, -120.0)) - 76.0);
+      float dSapu = max(0.0, length(worldPosition.xz - vec2(-245.0, 125.0)) - 56.0);
+
+      float coastDist = min(min(d1, d2), min(dSharu, dSapu));
       vCoastDist = coastDist;
 
       // Keep outer horizon plane tucked below inner detailed 900x900 wave mesh to prevent any Z-fighting
@@ -3779,15 +3792,34 @@ function buildEnterableInfrastructureBuilding(
   buildEnterableResidentialDistrict(worldGroup, colliders, doors, walkableSurfaces, blips, getTerrainElevation);
   buildUpgradedStreetStructures(worldGroup, colliders);
 
-  // 12B. Autonomous Living World NPC Work & Routine AI System (Walking, Running/Jogging, Sitting on Benches, Working & Greeting!)
+  // 12A-2. Sharu's Sovereign Empire Island ($480B) & Sapu's Royal Island ($95B) — Palaces, Garages, Ships & AI Brains
+  const billionaireIslands = buildBillionaireIslands(
+    worldGroup,
+    colliders,
+    doors,
+    walkableSurfaces,
+    vehicles,
+    blips,
+    {
+      createBMWM5Mesh,
+      createSuperYachtMesh,
+      createHelicopterMesh,
+      createYamahaRaptorATVMesh,
+    }
+  );
+
+  // 12B. Autonomous Living World NPC Work & Routine AI System + Billionaire Character Brains (Sharu & Sapu)
   const npcWorkSystem = buildNPCWorkSystem(worldGroup, colliders, getTerrainElevation);
-  const updateNPCs = npcWorkSystem.update;
+  const updateNPCs = (time: number, delta: number, playerPos: THREE.Vector3, quality?: GraphicsQuality) => {
+    npcWorkSystem.update(time, delta, playerPos, quality);
+    billionaireIslands.update(time, delta, playerPos);
+  };
 
   // 12C. Build 32m Spatial Hash Grid for O(1) static AABB collision queries
   const colliderGrid = new SpatialColliderGrid<THREE.Box3>(colliders);
 
   // 12D. Identify dynamic roots excluded from static chunk batching & matrix freezing
-  const dynamicRoots = new Set<THREE.Object3D>([waveWaterMesh]);
+  const dynamicRoots = new Set<THREE.Object3D>([waveWaterMesh, ...billionaireIslands.dynamicRoots]);
   vehicles.forEach((v) => dynamicRoots.add(v.group));
   doors.forEach((d) => {
     dynamicRoots.add(d.doorLeafLeft);
@@ -3796,6 +3828,8 @@ function buildEnterableInfrastructureBuilding(
   worldGroup.children.forEach((child) => {
     if (
       child.name.startsWith('WorkNPC_') ||
+      child.name.startsWith('BillionaireBrain_') ||
+      child.name.startsWith('MegaShip_') ||
       child.name.startsWith('Fish') ||
       child.name.startsWith('OceanFish')
     ) {
@@ -3873,6 +3907,7 @@ function buildEnterableInfrastructureBuilding(
     updateWaves,
     updateFish,
     updateNPCs,
+    npcSystem: npcWorkSystem,
     updateSeaAtmosphere,
     raceTrack,
   };

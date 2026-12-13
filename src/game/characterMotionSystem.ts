@@ -25,9 +25,15 @@ export type CMSPoseMode =
   | 'atv'
   | 'pilot'
   | 'boat'
+  | 'drive'
+  | 'passenger'
   | 'sit'
+  | 'rest'
   | 'work'
   | 'wave'
+  | 'action_strike'
+  | 'action_guard'
+  | 'inactive'
   | 'float'
   | 'swim'
   | 'dive';
@@ -660,10 +666,10 @@ export function evaluateUnifiedPose(input: CMSMotionInput, out: UnifiedHumanoidP
     return;
   }
 
-  if (input.mode === 'sit') {
+  if (input.mode === 'sit' || input.mode === 'passenger') {
     const breath = Math.sin(t * 1.8) * 0.025;
     const glance = Math.sin(t * 0.72) * 0.22 + lookYaw;
-    out.rootYOffset = -0.40;
+    out.rootYOffset = input.mode === 'passenger' ? -0.34 : -0.40;
     out.rootZOffset = 0.04;
     out.rootPitch = 0;
     out.rootRoll = 0;
@@ -693,6 +699,185 @@ export function evaluateUnifiedPose(input: CMSMotionInput, out: UnifiedHumanoidP
     out.elbowL = 0.76;
     out.elbowR = 0.76;
     out.breathScale = 1.0 + breath * 0.5;
+    return;
+  }
+
+  if (input.mode === 'drive') {
+    const steer = input.steerAngle;
+    out.rootYOffset = -0.34;
+    out.rootZOffset = 0.04;
+    out.rootPitch = 0;
+    out.rootRoll = 0;
+    out.pelvisPitch = -0.06;
+    out.pelvisYaw = 0;
+    out.pelvisRoll = 0;
+    out.spinePitch = 0.06;
+    out.spineYaw = steer * 0.14;
+    out.spineRoll = -steer * 0.06;
+    out.headPitch = -0.03;
+    out.headYaw = steer * 0.28 + lookYaw * 0.4;
+    out.headRoll = 0;
+    out.thighLPitch = -1.36;
+    out.thighLRoll = 0.14;
+    out.thighRPitch = -1.36;
+    out.thighRRoll = -0.14;
+    out.kneeL = 1.24;
+    out.kneeR = 1.24;
+    out.ankleL = 0.14;
+    out.ankleR = 0.14;
+    out.armLPitch = -(0.96 - steer * 0.22);
+    out.armLYaw = -0.12;
+    out.armLRoll = 0.12;
+    out.armRPitch = -(0.96 + steer * 0.22);
+    out.armRYaw = 0.12;
+    out.armRRoll = -0.12;
+    out.elbowL = 0.62;
+    out.elbowR = 0.62;
+    out.breathScale = 1.0;
+    return;
+  }
+
+  if (input.mode === 'rest') {
+    // Calm horizontal resting / sleeping posture aligned along bed surface
+    const breath = Math.sin(t * 1.15) * 0.022;
+    out.rootYOffset = 0.16;
+    out.rootZOffset = 0;
+    out.rootPitch = -Math.PI * 0.48;
+    out.rootRoll = 0;
+    out.pelvisPitch = 0;
+    out.pelvisYaw = 0;
+    out.pelvisRoll = 0;
+    out.spinePitch = breath * 0.5;
+    out.spineYaw = 0;
+    out.spineRoll = 0;
+    out.headPitch = 0.08;
+    out.headYaw = Math.sin(t * 0.35) * 0.08;
+    out.headRoll = 0.06;
+    out.thighLPitch = -0.08;
+    out.thighLRoll = 0.06;
+    out.thighRPitch = -0.05;
+    out.thighRRoll = -0.06;
+    out.kneeL = 0.16;
+    out.kneeR = 0.12;
+    out.ankleL = 0.12;
+    out.ankleR = 0.12;
+    out.armLPitch = -0.22;
+    out.armLYaw = -0.18;
+    out.armLRoll = 0.18;
+    out.armRPitch = -0.22;
+    out.armRYaw = 0.18;
+    out.armRRoll = -0.18;
+    out.elbowL = 0.65;
+    out.elbowR = 0.65;
+    out.breathScale = 1.0 + breath;
+    return;
+  }
+
+  if (input.mode === 'action_strike') {
+    // Stylized non-graphic arcade martial forward strike pose
+    const snap = Math.sin(Math.min(Math.PI, (t * 11.5) % Math.PI));
+    out.rootYOffset = -0.06;
+    out.rootZOffset = 0.08 * snap;
+    out.rootPitch = 0.06;
+    out.rootRoll = 0;
+    out.pelvisPitch = 0.08;
+    out.pelvisYaw = -0.45 * snap;
+    out.pelvisRoll = 0;
+    out.spinePitch = 0.16;
+    out.spineYaw = -0.58 * snap;
+    out.spineRoll = 0.08;
+    out.headPitch = -0.12;
+    out.headYaw = 0.42 * snap;
+    out.headRoll = 0;
+    out.thighLPitch = -0.48;
+    out.thighLRoll = 0.12;
+    out.thighRPitch = 0.34;
+    out.thighRRoll = -0.12;
+    out.kneeL = 0.56;
+    out.kneeR = 0.38;
+    out.ankleL = 0;
+    out.ankleR = 0.18;
+    // Right arm drives clean stylized forward punch; left arm holds balanced martial guard
+    out.armLPitch = -0.78;
+    out.armLYaw = -0.35;
+    out.armLRoll = 0.24;
+    out.armRPitch = -(1.42 + snap * 0.22);
+    out.armRYaw = 0.12;
+    out.armRRoll = -0.14;
+    out.elbowL = 1.48;
+    out.elbowR = 0.18;
+    out.breathScale = 1.02;
+    return;
+  }
+
+  if (input.mode === 'action_guard') {
+    // Stylized defensive martial guard / block stance
+    const pulse = Math.sin(t * 2.6) * 0.02;
+    out.rootYOffset = -0.09 + pulse;
+    out.rootZOffset = -0.04;
+    out.rootPitch = 0.05;
+    out.rootRoll = 0;
+    out.pelvisPitch = 0.08;
+    out.pelvisYaw = 0.24;
+    out.pelvisRoll = 0;
+    out.spinePitch = 0.14;
+    out.spineYaw = -0.18;
+    out.spineRoll = 0;
+    out.headPitch = -0.10;
+    out.headYaw = lookYaw * 0.5;
+    out.headRoll = 0;
+    out.thighLPitch = -0.36;
+    out.thighLRoll = 0.14;
+    out.thighRPitch = 0.24;
+    out.thighRRoll = -0.14;
+    out.kneeL = 0.48;
+    out.kneeR = 0.44;
+    out.ankleL = 0.08;
+    out.ankleR = 0.08;
+    out.armLPitch = -1.16;
+    out.armLYaw = -0.42;
+    out.armLRoll = 0.22;
+    out.armRPitch = -1.18;
+    out.armRYaw = 0.42;
+    out.armRRoll = -0.22;
+    out.elbowL = 1.62;
+    out.elbowR = 1.62;
+    out.breathScale = 1.0 + pulse;
+    return;
+  }
+
+  if (input.mode === 'inactive') {
+    // Non-graphic inactive state (character resting flat on ground awaiting respawn)
+    out.rootYOffset = 0.12;
+    out.rootZOffset = 0;
+    out.rootPitch = -Math.PI * 0.49;
+    out.rootRoll = 0.06;
+    out.pelvisPitch = 0;
+    out.pelvisYaw = 0;
+    out.pelvisRoll = 0;
+    out.spinePitch = 0;
+    out.spineYaw = 0;
+    out.spineRoll = 0;
+    out.headPitch = 0.06;
+    out.headYaw = 0.18;
+    out.headRoll = 0.12;
+    out.thighLPitch = -0.04;
+    out.thighLRoll = 0.12;
+    out.thighRPitch = -0.04;
+    out.thighRRoll = -0.12;
+    out.kneeL = 0.10;
+    out.kneeR = 0.10;
+    out.ankleL = 0.14;
+    out.ankleR = 0.14;
+    out.armLPitch = -0.08;
+    out.armLYaw = 0;
+    out.armLRoll = 0.34;
+    out.armRPitch = -0.08;
+    out.armRYaw = 0;
+    out.armRRoll = -0.34;
+    out.elbowL = 0.28;
+    out.elbowR = 0.28;
+    out.breathScale = 1.0;
     return;
   }
 
@@ -1300,6 +1485,28 @@ function getLandmarksForStaticModel(id: string): AutoRigLandmarks {
       handX: 0.43,
       handY: 0.78,
       isAPose: true,
+    };
+  }
+  if (id === 'sharu') {
+    // Uploaded sheru_bhai.glb (normalized H=1.84m, horizontal T-pose arms at y~0.765*H = 1.41m)
+    return {
+      hipY: 0.94,
+      hipZ: 0.0,
+      spineY: 1.12,
+      chestY: 1.32,
+      headY: 1.54,
+      hipX: 0.095,
+      thighY: 0.90,
+      kneeY: 0.48,
+      ankleY: 0.09,
+      shoulderX: 0.20,
+      shoulderY: 1.41,
+      shoulderZ: 0.0,
+      elbowX: 0.49,
+      elbowY: 1.41,
+      handX: 0.80,
+      handY: 1.41,
+      isAPose: false,
     };
   }
   // Default / Black Squad Operator (`soldier`, H=1.84m, T-pose)

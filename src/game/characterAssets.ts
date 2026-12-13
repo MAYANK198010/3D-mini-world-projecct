@@ -77,6 +77,16 @@ export const CHARACTER_ROSTER: CharacterModelMeta[] = [
     accentColor: '#f59e0b',
   },
   {
+    id: 'sharu',
+    name: 'Sharu (World\'s Richest)',
+    shortName: 'Sharu',
+    role: 'World\'s #1 Billionaire · $480B Sovereign Island',
+    url: `${MODEL_BASE}sheru_bhai.glb`,
+    targetHeight: 1.84,
+    facingOffsetY: -Math.PI / 2,
+    accentColor: '#fbbf24',
+  },
+  {
     id: 'classic',
     name: 'Tactical Agent',
     shortName: 'Agent',
@@ -179,7 +189,7 @@ export function loadCharacterTemplate(id: UploadedCharacterModelId): Promise<GLT
 }
 
 export function preloadAllUploadedCharacters(): void {
-  (['luffy', 'luffy_wano', 'maxim', 'soldier'] as UploadedCharacterModelId[]).forEach((id) => {
+  (['luffy', 'luffy_wano', 'maxim', 'soldier', 'sharu'] as UploadedCharacterModelId[]).forEach((id) => {
     loadCharacterTemplate(id).catch(() => {
       // Handled per-instance on fallback
     });

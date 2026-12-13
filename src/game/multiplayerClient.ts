@@ -19,12 +19,18 @@ import {
   INTERPOLATION_DELAY_MS,
   MAX_INPUT_BATCH_SIZE,
   MSG,
+  PlayerActionMessage,
   PongMessage,
   RECONCILE_SILENT_THRESHOLD_M,
   RECONCILE_SNAP_THRESHOLD_M,
   sanitizeRoomCode,
   sanitizeUsername,
   SIM_TICK_HZ,
+  VehicleSeatActionMessage,
+  VehicleSeatResultMessage,
+  VehicleSnapshotMessage,
+  WorldInteractMessage,
+  WorldInteractResultMessage,
 } from '../shared/protocol';
 import { OpenWorldStateInstance, PlayerStateInstance } from '../shared/schemas';
 import { RemotePlayerSnapshot } from './remotePlayerManager';
@@ -34,16 +40,62 @@ export interface RemoteVehicleSnapshot {
   name: string;
   type: string;
   driverSessionId: string;
+  ownerEpoch: number;
+  seq: number;
+  serverTick: number;
+  seatsCsv: string;
   x: number;
   y: number;
   z: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
   vx: number;
+  vy: number;
   vz: number;
   yaw: number;
+  angVelY: number;
   speed: number;
   steer: number;
   rotorRpm: number;
+  animState: string;
   receivedAtMs: number;
+}
+
+export interface RemoteInteractableSnapshot {
+  id: string;
+  occupantsCsv: string;
+}
+
+export interface RemoteNpcHealthSnapshot {
+  id: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  health: number;
+  maxHealth: number;
+  healthVersion: number;
+  isActive: boolean;
+  respawnAtMs: number;
+}
+
+export interface LocalAuthoritativePlayerSync {
+  health: number;
+  maxHealth: number;
+  healthVersion: number;
+  isActive: boolean;
+  inVehicleId: string;
+  seatIndex: number;
+  seatRole: 'driver' | 'passenger' | 'none';
+  interactObjectId: string;
+  interactSlot: number;
+  actionState: string;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
 }
 
 export interface MultiplayerNetworkMetrics {
@@ -59,6 +111,8 @@ export interface MultiplayerNetworkMetrics {
   wsBufferedBytes: number;
   rxKbps: number;
   txKbps: number;
+  txMessagesPerSec?: number;
+  rxMessagesPerSec?: number;
   remotePlayers: number;
   connectionStatus: ConnectionStatus;
 }
@@ -79,6 +133,11 @@ export interface MultiplayerCallbacks {
   onRemotePlayerUpsert?: (snap: RemotePlayerSnapshot) => void;
   onRemotePlayerRemove?: (sessionId: string) => void;
   onVehicleSync?: (vehicles: RemoteVehicleSnapshot[], localSessionId: string) => void;
+  onVehicleSeatResult?: (result: VehicleSeatResultMessage) => void;
+  onInteractablesSync?: (items: RemoteInteractableSnapshot[]) => void;
+  onWorldInteractResult?: (result: WorldInteractResultMessage) => void;
+  onLocalPlayerAuthoritativeSync?: (state: LocalAuthoritativePlayerSync) => void;
+  onNpcHealthSync?: (npcs: RemoteNpcHealthSnapshot[]) => void;
   onTimeCycleSync?: (timeCycle: number) => void;
   onInitialSpawn?: (spawn: { x: number; y: number; z: number; yaw: number }) => void;
   onLocalReconcile?: (correction: {
@@ -490,6 +549,10 @@ export class VGrandMultiplayerClient {
     this.callbacks.onLobbyChange?.(null);
   }
 
+  public getSessionId(): string | null {
+    return this.room?.sessionId ?? null;
+  }
+
   public resetPredictionHistory(): void {
     this.unackedHistory.length = 0;
   }
@@ -611,10 +674,44 @@ export class VGrandMultiplayerClient {
     this.room?.send(MSG.DOOR_TOGGLE, { doorId });
   }
 
-  public sendVehicleAction(action: 'enter' | 'exit', vehicleId?: string): void {
+  public sendVehicleAction(action: 'enter' | 'exit', vehicleId?: string, seatIndex?: number): void {
     if (!this.room || this.status !== 'connected') return;
     this.resetPredictionHistory();
-    this.room.send(MSG.VEHICLE_ACTION, { action, vehicleId });
+    this.room.send(MSG.VEHICLE_SEAT_ACTION, { action, vehicleId, seatIndex });
+  }
+
+  public sendVehicleSeatAction(msg: VehicleSeatActionMessage): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.resetPredictionHistory();
+    this.room.send(MSG.VEHICLE_SEAT_ACTION, msg);
+  }
+
+  public sendVehicleSnapshot(snap: VehicleSnapshotMessage): void {
+    if (!this.room || this.status !== 'connected') return;
+    const wsBufferedBytes = this.getWsBufferedBytes();
+    if (wsBufferedBytes > CLIENT_WS_BACKPRESSURE_LIMIT_BYTES) return;
+    try {
+      this.room.send(MSG.VEHICLE_SNAPSHOT, snap);
+      this.txBytesWindow += 96;
+    } catch {
+      // Socket closing/reconnecting
+    }
+  }
+
+  public sendWorldInteract(msg: WorldInteractMessage): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send(MSG.WORLD_INTERACT, msg);
+  }
+
+  public sendPlayerAction(msg: PlayerActionMessage): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.room.send(MSG.PLAYER_ACTION, msg);
+  }
+
+  public sendPlayerRespawn(): void {
+    if (!this.room || this.status !== 'connected') return;
+    this.resetPredictionHistory();
+    this.room.send(MSG.PLAYER_RESPAWN, { requestedAtMs: Date.now() });
   }
 
   public kickPlayer(targetSessionId: string): void {
@@ -738,13 +835,21 @@ export class VGrandMultiplayerClient {
       this.updateAdaptiveInterpolationDelay();
     });
 
+    room.onMessage(MSG.VEHICLE_SEAT_RESULT, (res: VehicleSeatResultMessage) => {
+      this.callbacks.onVehicleSeatResult?.(res);
+    });
+
+    room.onMessage(MSG.WORLD_INTERACT_RESULT, (res: WorldInteractResultMessage) => {
+      this.callbacks.onWorldInteractResult?.(res);
+    });
+
     room.onStateChange((state) => {
       const now = performance.now();
       this.lastPatchReceivedAtMs = now;
       const peerCount = state.players?.size ?? 1;
       const activeVehCount = state.vehicles?.size ?? 0;
       // Compact binary delta estimate proportional to visible entities
-      this.rxBytesWindow += 28 + peerCount * 36 + Math.min(4, activeVehCount) * 20;
+      this.rxBytesWindow += 28 + peerCount * 36 + Math.min(4, activeVehCount) * 24;
       this.syncStateToLocal(state, now);
     });
 
@@ -897,9 +1002,26 @@ export class VGrandMultiplayerClient {
             z: p.z,
             yaw: p.yaw,
           });
-          return;
+        } else {
+          this.reconcileLocalPlayer(p, nowMs);
         }
-        this.reconcileLocalPlayer(p, nowMs);
+
+        this.callbacks.onLocalPlayerAuthoritativeSync?.({
+          health: p.health ?? 100,
+          maxHealth: p.maxHealth ?? 100,
+          healthVersion: p.healthVersion ?? 1,
+          isActive: p.isActive !== false,
+          inVehicleId: p.inVehicleId || '',
+          seatIndex: typeof p.seatIndex === 'number' ? p.seatIndex : -1,
+          seatRole: (p.seatRole as 'driver' | 'passenger' | 'none') || 'none',
+          interactObjectId: p.interactObjectId || '',
+          interactSlot: typeof p.interactSlot === 'number' ? p.interactSlot : -1,
+          actionState: p.actionState || 'none',
+          x: p.x,
+          y: p.y,
+          z: p.z,
+          yaw: p.yaw,
+        });
         return;
       }
 
@@ -920,7 +1042,15 @@ export class VGrandMultiplayerClient {
         poseMode: p.poseMode || 'idle',
         inVehicleId: p.inVehicleId || '',
         vehicleType: p.vehicleType || 'none',
+        seatIndex: typeof p.seatIndex === 'number' ? p.seatIndex : -1,
+        seatRole: (p.seatRole as 'driver' | 'passenger' | 'none') || 'none',
+        interactObjectId: p.interactObjectId || '',
+        interactSlot: typeof p.interactSlot === 'number' ? p.interactSlot : -1,
         swimState: p.swimState || 'none',
+        health: p.health ?? 100,
+        maxHealth: p.maxHealth ?? 100,
+        isActive: p.isActive !== false,
+        actionState: p.actionState || 'none',
         receivedAtMs: nowMs,
       });
     });
@@ -933,7 +1063,7 @@ export class VGrandMultiplayerClient {
       }
     }
 
-    // Sync shared authoritative vehicles with snapshot timestamps for smooth interpolation
+    // Sync shared authoritative vehicles with epoch, sequence, quaternion, 3D velocity & multi-seat map
     if (this.callbacks.onVehicleSync && state.vehicles) {
       const vehicleList: RemoteVehicleSnapshot[] = [];
       state.vehicles.forEach((v) => {
@@ -942,19 +1072,59 @@ export class VGrandMultiplayerClient {
           name: v.name,
           type: v.type,
           driverSessionId: v.driverSessionId || '',
+          ownerEpoch: v.ownerEpoch ?? 1,
+          seq: v.seq ?? 0,
+          serverTick: v.serverTick ?? 0,
+          seatsCsv: v.seatsCsv || '',
           x: v.x,
           y: v.y,
           z: v.z,
+          qx: v.qx ?? 0,
+          qy: v.qy ?? Math.sin((v.yaw || 0) * 0.5),
+          qz: v.qz ?? 0,
+          qw: v.qw ?? Math.cos((v.yaw || 0) * 0.5),
           vx: v.vx,
+          vy: v.vy ?? 0,
           vz: v.vz,
           yaw: v.yaw,
+          angVelY: v.angVelY ?? 0,
           speed: v.speed,
           steer: v.steer,
           rotorRpm: v.rotorRpm,
+          animState: v.animState || 'parked',
           receivedAtMs: nowMs,
         });
       });
       this.callbacks.onVehicleSync(vehicleList, localId);
+    }
+
+    // Sync authoritative world interactable occupancy (benches, chairs, beds)
+    if (this.callbacks.onInteractablesSync && state.interactables) {
+      const list: RemoteInteractableSnapshot[] = [];
+      state.interactables.forEach((item) => {
+        list.push({ id: item.id, occupantsCsv: item.occupantsCsv || '' });
+      });
+      this.callbacks.onInteractablesSync(list);
+    }
+
+    // Sync authoritative NPC health & 60s respawn status
+    if (this.callbacks.onNpcHealthSync && state.npcs && state.npcs.size > 0) {
+      const list: RemoteNpcHealthSnapshot[] = [];
+      state.npcs.forEach((n) => {
+        list.push({
+          id: n.id,
+          x: n.x,
+          y: n.y,
+          z: n.z,
+          yaw: n.yaw,
+          health: n.health,
+          maxHealth: n.maxHealth,
+          healthVersion: n.healthVersion,
+          isActive: Boolean(n.isActive),
+          respawnAtMs: n.respawnAtMs || 0,
+        });
+      });
+      this.callbacks.onNpcHealthSync(list);
     }
 
     // Sync room day/night time-of-day smoothly
@@ -980,6 +1150,15 @@ export class VGrandMultiplayerClient {
   }
 
   private reconcileLocalPlayer(serverPlayer: PlayerStateInstance, nowMs: number): void {
+    // CRITICAL FIX: While inside a vehicle (driver OR passenger), seated on a bench/bed, or inactive,
+    // do NOT run on-foot delta-offset reconciliation against the vehicle!
+    // - Drivers publish validated VEHICLE_SNAPSHOTs via VehicleNetworkManager (zero physics-model conflict!)
+    // - Passengers attach directly to the synchronized vehicle transform!
+    if (serverPlayer.inVehicleId || serverPlayer.interactObjectId || serverPlayer.isActive === false) {
+      this.unackedHistory.length = 0;
+      return;
+    }
+
     const ackSeq = serverPlayer.lastProcessedSeq || 0;
     if (ackSeq <= 0) return;
 
@@ -993,14 +1172,11 @@ export class VGrandMultiplayerClient {
     if (!matched) return;
     this.ackDelayMs = Math.max(0, Math.round(nowMs - matched.sentAtMs));
 
-    // Delta-offset reconciliation: compare authoritative server pos at ackSeq against predicted pos at ackSeq
-    // so RTT latency never pulls a moving player backwards into past coordinates!
     const dx = serverPlayer.x - matched.px;
     const dy = serverPlayer.y - matched.py;
     const dz = serverPlayer.z - matched.pz;
     const err = Math.hypot(dx, dz);
-    const inVehicle = Boolean(serverPlayer.inVehicleId);
-    const silentThreshold = Math.max(RECONCILE_SILENT_THRESHOLD_M, inVehicle ? 0.75 : 0.4);
+    const silentThreshold = Math.max(RECONCILE_SILENT_THRESHOLD_M, 0.45);
     const snapThreshold = Math.max(RECONCILE_SNAP_THRESHOLD_M, 6.0);
     if (err < silentThreshold) return;
 

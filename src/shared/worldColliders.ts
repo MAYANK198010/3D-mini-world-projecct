@@ -96,10 +96,30 @@ export const SERVER_VEHICLE_SPAWNS: readonly ServerVehicleSpawn[] = [
   { id: 'veh_m5_track', name: '2025 BMW M5 Track Edition (100KM Circuit)', type: 'car', x: 256, z: 16, yaw: Math.PI },
   { id: 'veh_bike_track', name: 'Kawasaki Ninja ZX-6R GP (100KM Circuit)', type: 'bike', x: 264, z: 16, yaw: Math.PI },
   { id: 'veh_atv_track', name: 'Yamaha Raptor 700R (Circuit Paddock)', type: 'atv', x: 248, z: 16, yaw: Math.PI },
+  // Sharu's Sovereign Empire Island Fleet ($480B)
+  { id: 'veh_sharu_m5_gold', name: 'Sharu 24K Gold BMW M5 Sovereign', type: 'car', x: -255, y: 4.26, z: -152, yaw: 0 },
+  { id: 'veh_sharu_m5_obsidian', name: 'Sharu Obsidian Royal BMW M5', type: 'car', x: -249.5, y: 4.26, z: -152, yaw: 0 },
+  { id: 'veh_sharu_m5_crimson', name: 'Sharu Imperial Ruby BMW M5', type: 'car', x: -244, y: 4.26, z: -152, yaw: 0 },
+  { id: 'veh_sharu_m5_pearl', name: 'Sharu Diamond Pearl BMW M5', type: 'car', x: -238.5, y: 4.26, z: -152, yaw: 0 },
+  { id: 'veh_sharu_bike_gold', name: 'Sharu Sovereign Ninja ZX-6R Gold', type: 'bike', x: -233.5, y: 4.18, z: -152, yaw: 0 },
+  { id: 'veh_sharu_bike_street', name: 'Sharu Emperor Z-H2 Streetfighter', type: 'bike', x: -230.2, y: 4.18, z: -152, yaw: 0 },
+  { id: 'veh_sharu_atv', name: 'Sharu Sovereign Raptor 700R ATV', type: 'atv', x: -226.5, y: 4.18, z: -152, yaw: 0 },
+  { id: 'veh_sharu_helo', name: 'Sharu Sovereign Ka-60 Gold Helicopter', type: 'helicopter', x: -288, y: 4.55, z: -88, yaw: Math.PI * 0.5 },
+  { id: 'veh_sharu_yacht_1', name: 'Sharu Sovereign 50 Gold Yacht', type: 'boat', x: -166, y: 0.1, z: -110, yaw: Math.PI * 0.5 },
+  { id: 'veh_sharu_yacht_2', name: 'Sharu Imperial 50 Obsidian Yacht', type: 'boat', x: -166, y: 0.1, z: -130, yaw: Math.PI * 0.5 },
+  // Sapu's Royal Estate Island Fleet ($95B)
+  { id: 'veh_sapu_m5_sapphire', name: 'Sapu Sapphire Blue BMW M5', type: 'car', x: -243, y: 3.86, z: 102, yaw: 0 },
+  { id: 'veh_sapu_m5_emerald', name: 'Sapu Emerald Chrome BMW M5', type: 'car', x: -237, y: 3.86, z: 102, yaw: 0 },
+  { id: 'veh_sapu_bike_cyan', name: 'Sapu Apex Ninja ZX-6R', type: 'bike', x: -231.5, y: 3.78, z: 102, yaw: 0 },
+  { id: 'veh_sapu_bike_retro', name: 'Sapu Royal Café Scrambler', type: 'bike', x: -228, y: 3.78, z: 102, yaw: 0 },
+  { id: 'veh_sapu_atv', name: 'Sapu Island Raptor 700R ATV', type: 'atv', x: -224.2, y: 3.78, z: 102, yaw: 0 },
+  { id: 'veh_sapu_yacht_1', name: 'Sapu Sapphire 50 Superyacht', type: 'boat', x: -173, y: 0.1, z: 116, yaw: Math.PI * 0.5 },
 ];
 
 export const SERVER_DOOR_DEFS: readonly ServerDoorDef[] = [
   { id: 'door_safehouse_main', name: 'Safehouse Villa Front Door', x: 17, z: 76 },
+  { id: 'door_sharu_palace', name: 'Sharu Sovereign Palace Gates', x: -256, z: -120 },
+  { id: 'door_sapu_palace', name: 'Sapu Royal Palace Doors', x: -243, z: 125 },
   { id: 'door_bank_vault', name: 'Pacific Reserve Bank', x: -44, z: -78 },
   { id: 'door_power_grid', name: 'Metro Power Grid Control', x: -8, z: -78 },
   { id: 'door_metro_transit', name: 'Central Metro Transit Hub', x: 28, z: -78 },

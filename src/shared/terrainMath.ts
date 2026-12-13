@@ -11,8 +11,32 @@
 
 export const COAST_SEA_LIMIT_METERS = 100;
 
+/**
+ * Sharu's Sovereign Empire Island (World's #1 Richest — $480B)
+ * Larger, grander private island in the NW ocean (152m diameter, 4.0m marble plateau).
+ */
+export const SHARU_ISLAND = {
+  x: -260,
+  z: -120,
+  radius: 76,
+  plateauRadius: 56,
+  plateauY: 4.0,
+} as const;
+
+/**
+ * Sapu's Royal Estate Island (Billionaire Mogul — $95B)
+ * Separate luxury private island in the SW ocean (112m diameter, 3.6m estate plateau).
+ */
+export const SAPU_ISLAND = {
+  x: -245,
+  z: 125,
+  radius: 56,
+  plateauRadius: 40,
+  plateauY: 3.6,
+} as const;
+
 export const WORLD_BOUNDS = {
-  minX: -68 - COAST_SEA_LIMIT_METERS,
+  minX: SHARU_ISLAND.x - SHARU_ISLAND.radius - COAST_SEA_LIMIT_METERS,
   maxX: 6600 + COAST_SEA_LIMIT_METERS,
   minZ: -2800 - COAST_SEA_LIMIT_METERS,
   maxZ: 2800 + COAST_SEA_LIMIT_METERS,
@@ -39,8 +63,9 @@ export function getWaveHeight(x: number, z: number, time: number): number {
 }
 
 /**
- * Shared Coastline Distance Function for City Island + Extended Eastern Parkland & 100km Racing Valley.
- * Returns 0 inside island landmass, >0 outside in the sea.
+ * Shared Coastline Distance Function for City Island + Extended Eastern Parkland
+ * + Sharu's Sovereign Island + Sapu's Royal Island.
+ * Returns 0 inside any island landmass, >0 outside in the sea.
  */
 export function getDistanceOutsideCoast(x: number, z: number): number {
   // Rect 1: Original City, Safehouse & Marina Coastal Zone (x: -68..160, z: -190..200)
@@ -53,11 +78,35 @@ export function getDistanceOutsideCoast(x: number, z: number): number {
   const dz2 = Math.max(0, -2800 - z, z - 2800);
   const d2 = Math.max(dx2, dz2);
 
-  return Math.min(d1, d2);
+  // Circle 3: Sharu's Sovereign Empire Island (World's #1 Richest — 76m radius)
+  const dSharu = Math.max(0, Math.hypot(x - SHARU_ISLAND.x, z - SHARU_ISLAND.z) - SHARU_ISLAND.radius);
+
+  // Circle 4: Sapu's Royal Estate Island (Billionaire Mogul — 56m radius)
+  const dSapu = Math.max(0, Math.hypot(x - SAPU_ISLAND.x, z - SAPU_ISLAND.z) - SAPU_ISLAND.radius);
+
+  return Math.min(d1, d2, dSharu, dSapu);
 }
 
 /**
- * Topographical Island Elevation Generator (City Coast + Mountain + Extended Eastern 100km Racing Valley).
+ * Smooth circular island elevation helper with flat estate plateau & golden beach slope.
+ */
+function sampleCircularIslandElevation(
+  x: number,
+  z: number,
+  island: { x: number; z: number; radius: number; plateauRadius: number; plateauY: number }
+): number | null {
+  const dist = Math.hypot(x - island.x, z - island.z);
+  if (dist > island.radius) return null;
+  if (dist <= island.plateauRadius) {
+    return island.plateauY;
+  }
+  const t = (dist - island.plateauRadius) / (island.radius - island.plateauRadius);
+  const smooth = t * t * (3 - 2 * t);
+  return island.plateauY * (1 - smooth) + 0.25 * smooth;
+}
+
+/**
+ * Topographical Island Elevation Generator (City Coast + Mountain + Extended Eastern Valley + Sharu & Sapu Islands).
  */
 export function getTerrainElevation(x: number, z: number): number {
   const distOutsideCoast = getDistanceOutsideCoast(x, z);
@@ -70,6 +119,14 @@ export function getTerrainElevation(x: number, z: number): number {
     }
     return -0.9 - Math.min(10.6, (distOutsideCoast - 16) * 0.14);
   }
+
+  // 0A. Sharu's Sovereign Empire Island (NW Ocean)
+  const sharuY = sampleCircularIslandElevation(x, z, SHARU_ISLAND);
+  if (sharuY !== null) return sharuY;
+
+  // 0B. Sapu's Royal Estate Island (SW Ocean)
+  const sapuY = sampleCircularIslandElevation(x, z, SAPU_ISLAND);
+  if (sapuY !== null) return sapuY;
 
   // 1. Downtown City Center Grid & Street Blocks (Flat 0.2m elevation)
   if (x >= -70 && x <= 56 && z >= -115 && z <= 48) {
@@ -162,8 +219,8 @@ export function getTerrainElevation(x: number, z: number): number {
 }
 
 /**
- * Clamps any (x, z) position inside the 100m coastal sea perimeter around the island landmass.
- * Returns clamped coordinates and whether the perimeter was hit.
+ * Clamps any (x, z) position inside the 100m coastal sea perimeter around all landmasses
+ * (City Island, Extended Eastern Valley, Sharu's Sovereign Island, and Sapu's Royal Island).
  */
 export function clampToCoastalBarrier(
   x: number,
@@ -175,17 +232,41 @@ export function clampToCoastalBarrier(
   }
 
   const limit = COAST_SEA_LIMIT_METERS;
-  // Project cleanly onto the nearest perimeter rectangle expanded by `limit`
-  const clampedX1 = Math.max(-68 - limit, Math.min(160 + limit, x));
-  const clampedZ1 = Math.max(-190 - limit, Math.min(200 + limit, z));
-  const d1 = Math.hypot(x - clampedX1, z - clampedZ1);
 
-  const clampedX2 = Math.max(150 - limit, Math.min(6600 + limit, x));
-  const clampedZ2 = Math.max(-2800 - limit, Math.min(2800 + limit, z));
-  const d2 = Math.hypot(x - clampedX2, z - clampedZ2);
+  // Candidate 1: City Island perimeter
+  const c1x = Math.max(-68 - limit, Math.min(160 + limit, x));
+  const c1z = Math.max(-190 - limit, Math.min(200 + limit, z));
+  const d1 = Math.hypot(x - c1x, z - c1z);
 
-  if (d1 <= d2) {
-    return { x: clampedX1, z: clampedZ1, hitBoundary: true };
-  }
-  return { x: clampedX2, z: clampedZ2, hitBoundary: true };
+  // Candidate 2: Eastern Valley perimeter
+  const c2x = Math.max(150 - limit, Math.min(6600 + limit, x));
+  const c2z = Math.max(-2800 - limit, Math.min(2800 + limit, z));
+  const d2 = Math.hypot(x - c2x, z - c2z);
+
+  // Candidate 3: Sharu's Sovereign Island circular sea perimeter
+  const sdx = x - SHARU_ISLAND.x;
+  const sdz = z - SHARU_ISLAND.z;
+  const sLen = Math.max(1e-5, Math.hypot(sdx, sdz));
+  const sMaxR = SHARU_ISLAND.radius + limit;
+  const c3x = SHARU_ISLAND.x + (sdx / sLen) * sMaxR;
+  const c3z = SHARU_ISLAND.z + (sdz / sLen) * sMaxR;
+  const d3 = Math.hypot(x - c3x, z - c3z);
+
+  // Candidate 4: Sapu's Royal Island circular sea perimeter
+  const pdx = x - SAPU_ISLAND.x;
+  const pdz = z - SAPU_ISLAND.z;
+  const pLen = Math.max(1e-5, Math.hypot(pdx, pdz));
+  const pMaxR = SAPU_ISLAND.radius + limit;
+  const c4x = SAPU_ISLAND.x + (pdx / pLen) * pMaxR;
+  const c4z = SAPU_ISLAND.z + (pdz / pLen) * pMaxR;
+  const d4 = Math.hypot(x - c4x, z - c4z);
+
+  let bestX = c1x;
+  let bestZ = c1z;
+  let bestD = d1;
+  if (d2 < bestD) { bestX = c2x; bestZ = c2z; bestD = d2; }
+  if (d3 < bestD) { bestX = c3x; bestZ = c3z; bestD = d3; }
+  if (d4 < bestD) { bestX = c4x; bestZ = c4z; }
+
+  return { x: bestX, z: bestZ, hitBoundary: true };
 }

@@ -60,7 +60,70 @@ export interface PerformanceSnapshot {
 }
 
 export type SessionMode = 'singleplayer' | 'multiplayer';
+export type SimulationMode = 'OFFLINE' | 'ONLINE';
 export type ConnectionStatus = 'offline' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+
+export interface VehicleSeatUIInfo {
+  seatIndex: number;
+  label: string;
+  role: 'driver' | 'passenger';
+  occupied: boolean;
+  occupiedByLocal: boolean;
+  occupantName?: string;
+}
+
+export interface NearbyVehicleSeatUI {
+  vehicleId: string;
+  vehicleName: string;
+  vehicleType: 'car' | 'rover' | 'bike' | 'atv' | 'boat' | 'helicopter';
+  seats: VehicleSeatUIInfo[];
+  hasFreeDriverSeat: boolean;
+  hasFreePassengerSeat: boolean;
+  isFull: boolean;
+  localSeatIndex: number; // -1 if not inside this vehicle
+}
+
+export interface NearbyInteractableUI {
+  objectId: string;
+  kind: 'bench' | 'chair' | 'bed';
+  name: string;
+  occupiedCount: number;
+  capacity: number;
+  isFull: boolean;
+  prompt: string;
+}
+
+export interface ActiveInteractableState {
+  objectId: string;
+  slotIndex: number;
+  kind: 'bench' | 'chair' | 'bed';
+  name: string;
+}
+
+export interface MultiplayerDiagnosticsSnapshot {
+  simulationMode: SimulationMode;
+  fps: number;
+  frameTimeMs: number;
+  pingMs: number;
+  jitterMs: number;
+  txMsgPerSec: number;
+  rxMsgPerSec: number;
+  txKbps: number;
+  rxKbps: number;
+  connectedPlayers: number;
+  activeVehicles: number;
+  localVehicleId: string | null;
+  localVehicleOwner: string | null;
+  localSeatRole: 'driver' | 'passenger' | 'none';
+  avgBufferOccupancy: number;
+  interpolationDelayMs: number;
+  predictionErrorM: number;
+  droppedSnapshots: number;
+  staleSnapshots: number;
+  activePhysicsBodies: number;
+  duplicateEntityWarnings: number;
+  inactiveNpcCount: number;
+}
 
 export interface RoomListing {
   roomId: string;
@@ -81,7 +144,7 @@ export interface LobbyPlayerInfo {
   isLocal?: boolean;
 }
 
-export type CharacterSkinId = 'luffy' | 'luffy_wano' | 'maxim' | 'soldier' | 'classic';
+export type CharacterSkinId = 'luffy' | 'luffy_wano' | 'maxim' | 'soldier' | 'sharu' | 'classic';
 
 export interface DeviceEnvironment {
   detectedPlatform: ControlMode;
@@ -93,7 +156,9 @@ export interface DeviceEnvironment {
 }
 
 export interface PlayerStats {
-  health: number; // 0 to 100
+  health: number; // 0 to maxHealth
+  maxHealth?: number; // default 100
+  isActive?: boolean; // false when 0 HP (inactive / awaiting manual respawn)
   armor: number;  // 0 to 100
   cash: number;
   wantedLevel: number; // 0 to 5 stars
@@ -102,9 +167,18 @@ export interface PlayerStats {
   inVehicle: boolean;
   vehicleType: 'car' | 'rover' | 'bike' | 'atv' | 'boat' | 'helicopter' | 'none';
   vehicleName?: string;
+  vehicleSeatIndex?: number; // -1 when on foot
+  vehicleSeatRole?: 'driver' | 'passenger' | 'none';
+  nearbyVehicleSeats?: NearbyVehicleSeatUI | null;
+  nearbyVehicleSeatUI?: NearbyVehicleSeatUI | null;
+  activeVehicleSeats?: NearbyVehicleSeatUI | null;
   activeCharacter?: CharacterSkinId;
   nearDoorPrompt?: string | null;
   nearVehiclePrompt?: string | null;
+  nearInteractable?: NearbyInteractableUI | null;
+  activeInteractable?: ActiveInteractableState | null;
+  actionState?: 'none' | 'strike' | 'guard';
+  isGuardActive?: boolean;
   cameraModeName?: string;
   gear?: string;
   rpm?: number;

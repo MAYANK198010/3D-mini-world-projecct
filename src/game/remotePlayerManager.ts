@@ -21,6 +21,8 @@ import {
   UploadedCharacterModelId,
 } from './characterAssets';
 import { CharacterMotionController, CMSPoseMode } from './characterMotionSystem';
+import { getVehicleSeatDef } from '../shared/vehicleSeats';
+import type { SharedVehicleType } from '../shared/physicsStep';
 
 export interface RemotePlayerSnapshot {
   sessionId: string;
@@ -37,7 +39,15 @@ export interface RemotePlayerSnapshot {
   poseMode: string;
   inVehicleId: string;
   vehicleType: string;
+  seatIndex?: number;
+  seatRole?: 'driver' | 'passenger' | 'none';
+  interactObjectId?: string;
+  interactSlot?: number;
   swimState: string;
+  health?: number;
+  maxHealth?: number;
+  isActive?: boolean;
+  actionState?: string;
   receivedAtMs: number;
 }
 
@@ -47,6 +57,7 @@ export interface VehicleTransformLookup {
   z: number;
   yaw: number;
   type: string;
+  quaternion?: THREE.Quaternion;
 }
 
 interface BufferedSample {
@@ -61,6 +72,11 @@ interface BufferedSample {
   poseMode: string;
   inVehicleId: string;
   vehicleType: string;
+  seatIndex: number;
+  seatRole: string;
+  interactObjectId: string;
+  isActive: boolean;
+  actionState: string;
 }
 
 interface RemoteAvatarEntity {
@@ -162,6 +178,7 @@ export class RemotePlayerManager {
   private readonly skinMat = new THREE.MeshStandardMaterial({ color: 0xf1c29b, roughness: 0.65 });
   private readonly jacketMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.45, metalness: 0.15 });
   private readonly pantsMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+  private readonly scratchSeatOffset = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -234,6 +251,11 @@ export class RemotePlayerManager {
       poseMode: snap.poseMode,
       inVehicleId: snap.inVehicleId,
       vehicleType: snap.vehicleType,
+      seatIndex: snap.seatIndex ?? -1,
+      seatRole: snap.seatRole ?? 'none',
+      interactObjectId: snap.interactObjectId ?? '',
+      isActive: snap.isActive !== false,
+      actionState: snap.actionState ?? 'none',
     });
 
     if (peer.samples.length > 18) {
@@ -286,6 +308,11 @@ export class RemotePlayerManager {
       let poseMode = 'idle';
       let inVehicleId = '';
       let vehicleType = 'none';
+      let seatIndex = -1;
+      let seatRole = 'none';
+      let interactObjectId = '';
+      let isActive = true;
+      let actionState = 'none';
 
       if (samples.length === 1 || renderTime <= samples[0].t) {
         const s = samples[0];
@@ -297,6 +324,11 @@ export class RemotePlayerManager {
         poseMode = s.poseMode;
         inVehicleId = s.inVehicleId;
         vehicleType = s.vehicleType;
+        seatIndex = s.seatIndex;
+        seatRole = s.seatRole;
+        interactObjectId = s.interactObjectId;
+        isActive = s.isActive;
+        actionState = s.actionState;
       } else if (renderTime >= samples[samples.length - 1].t) {
         const last = samples[samples.length - 1];
         const ageSinceLastMs = Math.max(0, renderTime - last.t);
@@ -308,9 +340,14 @@ export class RemotePlayerManager {
         targetZ = last.z + last.vz * extrapSec;
         targetYaw = last.yaw;
         speed = isStale ? 0 : last.speed;
-        poseMode = isStale && last.poseMode !== 'drive' ? 'idle' : last.poseMode;
+        poseMode = isStale && last.poseMode !== 'drive' && last.poseMode !== 'passenger' ? 'idle' : last.poseMode;
         inVehicleId = last.inVehicleId;
         vehicleType = last.vehicleType;
+        seatIndex = last.seatIndex;
+        seatRole = last.seatRole;
+        interactObjectId = last.interactObjectId;
+        isActive = last.isActive;
+        actionState = last.actionState;
       } else {
         for (let i = 0; i < samples.length - 1; i++) {
           const a = samples[i];
@@ -326,84 +363,92 @@ export class RemotePlayerManager {
             poseMode = b.poseMode;
             inVehicleId = b.inVehicleId;
             vehicleType = b.vehicleType;
+            seatIndex = b.seatIndex;
+            seatRole = b.seatRole;
+            interactObjectId = b.interactObjectId;
+            isActive = b.isActive;
+            actionState = b.actionState;
             break;
           }
         }
       }
 
-      // Snap cleanly on first sample or large teleport; smooth damp otherwise to eliminate 12 Hz jitter
-      const jumpDist = Math.hypot(targetX - peer.renderX, targetZ - peer.renderZ);
-      if (!peer.hasInitializedPos || jumpDist > 16) {
-        peer.renderX = targetX;
-        peer.renderY = targetY;
-        peer.renderZ = targetZ;
-        peer.renderYaw = targetYaw;
+      const inVehicle = Boolean(inVehicleId) || poseMode === 'drive' || poseMode === 'passenger';
+      const liveVehicle = inVehicle && inVehicleId && this.vehicleLookup ? this.vehicleLookup(inVehicleId) : null;
+      const effVehicleType = (liveVehicle?.type ?? vehicleType) as SharedVehicleType;
+
+      if (inVehicle && liveVehicle) {
+        // Derive remote occupant transform DIRECTLY from synchronized vehicle transform + seat offset!
+        // Zero competing world-space interpolation while seated (eliminates driver/passenger drift!).
+        const seatDef = getVehicleSeatDef(effVehicleType, seatIndex >= 0 ? seatIndex : 0);
+        const lx = seatDef?.localX ?? 0;
+        const ly = seatDef?.localY ?? 0.4;
+        const lz = seatDef?.localZ ?? 0;
+
+        if (liveVehicle.quaternion) {
+          this.scratchSeatOffset.set(lx, ly, lz).applyQuaternion(liveVehicle.quaternion);
+          peer.renderX = liveVehicle.x + this.scratchSeatOffset.x;
+          peer.renderY = liveVehicle.y + this.scratchSeatOffset.y;
+          peer.renderZ = liveVehicle.z + this.scratchSeatOffset.z;
+          peer.renderYaw = liveVehicle.yaw;
+          peer.root.position.set(peer.renderX, peer.renderY, peer.renderZ);
+          peer.root.quaternion.copy(liveVehicle.quaternion);
+        } else {
+          const sinH = Math.sin(liveVehicle.yaw);
+          const cosH = Math.cos(liveVehicle.yaw);
+          peer.renderX = liveVehicle.x + cosH * lx + sinH * lz;
+          peer.renderY = liveVehicle.y + ly;
+          peer.renderZ = liveVehicle.z - sinH * lx + cosH * lz;
+          peer.renderYaw = liveVehicle.yaw;
+          peer.root.position.set(peer.renderX, peer.renderY, peer.renderZ);
+          peer.root.rotation.set(0, liveVehicle.yaw, 0);
+        }
+
         peer.hasInitializedPos = true;
-      } else {
-        peer.renderX = THREE.MathUtils.damp(peer.renderX, targetX, 18, dt);
-        peer.renderY = THREE.MathUtils.damp(peer.renderY, targetY, 18, dt);
-        peer.renderZ = THREE.MathUtils.damp(peer.renderZ, targetZ, 18, dt);
-        peer.renderYaw = dampAngle(peer.renderYaw, targetYaw, 18, dt);
-      }
-
-      const isDriving = Boolean(inVehicleId) || poseMode === 'drive';
-      const liveVehicle = isDriving && inVehicleId && this.vehicleLookup ? this.vehicleLookup(inVehicleId) : null;
-      const effVehicleType = liveVehicle?.type ?? vehicleType;
-
-      if (isDriving) {
-        const vx = liveVehicle ? liveVehicle.x : peer.renderX;
-        const vy = liveVehicle ? liveVehicle.y : peer.renderY;
-        const vz = liveVehicle ? liveVehicle.z : peer.renderZ;
-        const vYaw = liveVehicle ? liveVehicle.yaw : peer.renderYaw;
-
-        peer.renderX = vx;
-        peer.renderY = vy;
-        peer.renderZ = vz;
-        peer.renderYaw = vYaw;
-        peer.root.position.set(vx, vy, vz);
-        peer.root.rotation.y = vYaw;
         peer.shadowDisc.visible = false;
 
-        if (effVehicleType === 'car' || effVehicleType === 'rover') {
-          // Enclosed cabin: hide full body so it never clips through roof/windshield
+        if (seatDef?.hideBodyInCabin) {
           peer.avatarSlot.visible = false;
-          peer.nametag.position.set(0, 2.55, 0);
-        } else if (effVehicleType === 'helicopter') {
-          peer.avatarSlot.visible = false;
-          peer.nametag.position.set(0, 3.7, 0);
-        } else if (effVehicleType === 'boat') {
-          peer.avatarSlot.visible = true;
-          peer.avatarSlot.position.set(0, 1.85, -0.4);
-          peer.nametag.position.set(0, 4.15, -0.4);
-        } else if (effVehicleType === 'atv') {
-          peer.avatarSlot.visible = true;
-          peer.avatarSlot.position.set(0, 0.48, -0.08);
-          peer.nametag.position.set(0, 2.65, 0);
+          peer.nametag.position.set(0, effVehicleType === 'helicopter' ? 2.9 : 2.1, 0);
         } else {
-          // Motorcycle seat
           peer.avatarSlot.visible = true;
-          peer.avatarSlot.position.set(0, 0.36, -0.1);
-          peer.nametag.position.set(0, 2.55, 0);
+          peer.avatarSlot.position.set(0, 0, 0);
+          peer.nametag.position.set(0, 2.35, 0);
         }
       } else {
-        // On-foot or swimming: prevent ground sinking on hills
+        // Snap cleanly on first sample or large teleport; smooth damp otherwise
+        const jumpDist = Math.hypot(targetX - peer.renderX, targetZ - peer.renderZ);
+        if (!peer.hasInitializedPos || jumpDist > 16 || interactObjectId) {
+          peer.renderX = targetX;
+          peer.renderY = targetY;
+          peer.renderZ = targetZ;
+          peer.renderYaw = targetYaw;
+          peer.hasInitializedPos = true;
+        } else {
+          peer.renderX = THREE.MathUtils.damp(peer.renderX, targetX, 18, dt);
+          peer.renderY = THREE.MathUtils.damp(peer.renderY, targetY, 18, dt);
+          peer.renderZ = THREE.MathUtils.damp(peer.renderZ, targetZ, 18, dt);
+          peer.renderYaw = dampAngle(peer.renderYaw, targetYaw, 18, dt);
+        }
+
         const isWaterPose = poseMode === 'swim' || poseMode === 'float' || poseMode === 'dive';
+        const isInteracting = Boolean(interactObjectId) || poseMode === 'sit' || poseMode === 'rest';
         let finalY = peer.renderY;
-        if (!isWaterPose && poseMode !== 'jump') {
+        if (!isWaterPose && !isInteracting && poseMode !== 'jump') {
           const terrainY = getTerrainElevation(peer.renderX, peer.renderZ);
           if (Math.abs(finalY - terrainY) < 1.2) {
             finalY = Math.max(terrainY, finalY);
           }
         }
         peer.root.position.set(peer.renderX, finalY, peer.renderZ);
-        peer.root.rotation.y = peer.renderYaw;
+        peer.root.rotation.set(0, peer.renderYaw, 0);
         peer.avatarSlot.visible = true;
         peer.avatarSlot.position.set(0, 0, 0);
-        peer.shadowDisc.visible = !isWaterPose;
-        peer.nametag.position.set(0, 2.28, 0);
+        peer.shadowDisc.visible = !isWaterPose && !isInteracting && isActive;
+        peer.nametag.position.set(0, poseMode === 'rest' || !isActive ? 1.35 : 2.28, 0);
       }
 
-      // Distance-responsive nametag scaling + remote animation LOD budget (Phase 9)
+      // Distance-responsive nametag scaling + remote animation LOD budget
       let camDist = 0;
       if (cameraPos) {
         camDist = cameraPos.distanceTo(peer.root.position);
@@ -419,8 +464,8 @@ export class RemotePlayerManager {
         }
       }
 
-      // Continuous phase accumulation (prevents limb-snapping on walk <-> run speed transitions)
-      if (speed > 0.25 && !isDriving) {
+      // Continuous phase accumulation
+      if (speed > 0.25 && !inVehicle && !interactObjectId && isActive) {
         const strideFactor = poseMode === 'run' ? 1.08 : 1.45;
         peer.walkCycle += dt * Math.min(16, speed) * strideFactor;
       }
@@ -435,22 +480,42 @@ export class RemotePlayerManager {
       const animDt = peer.animAccum;
       peer.animAccum = 0;
 
-      const cmsMode: CMSPoseMode =
-        isDriving
-          ? effVehicleType === 'boat'
-            ? 'idle'
-            : 'bike'
-          : poseMode === 'dive'
-          ? 'dive'
-          : poseMode === 'swim'
-          ? 'swim'
-          : poseMode === 'float'
-          ? 'float'
-          : poseMode === 'jump'
-          ? 'jump'
-          : poseMode === 'run' || poseMode === 'walk'
-          ? 'move'
-          : 'idle';
+      let cmsMode: CMSPoseMode = 'idle';
+      if (!isActive || poseMode === 'inactive') {
+        cmsMode = 'inactive';
+      } else if (inVehicle) {
+        if (seatRole === 'passenger' || poseMode === 'passenger') {
+          cmsMode = 'passenger';
+        } else if (effVehicleType === 'boat') {
+          cmsMode = 'boat';
+        } else if (effVehicleType === 'atv') {
+          cmsMode = 'atv';
+        } else if (effVehicleType === 'helicopter') {
+          cmsMode = 'pilot';
+        } else if (effVehicleType === 'bike') {
+          cmsMode = 'bike';
+        } else {
+          cmsMode = 'drive';
+        }
+      } else if (poseMode === 'rest') {
+        cmsMode = 'rest';
+      } else if (poseMode === 'sit') {
+        cmsMode = 'sit';
+      } else if (actionState === 'strike' || poseMode === 'action_strike') {
+        cmsMode = 'action_strike';
+      } else if (actionState === 'guard' || poseMode === 'action_guard') {
+        cmsMode = 'action_guard';
+      } else if (poseMode === 'dive') {
+        cmsMode = 'dive';
+      } else if (poseMode === 'swim') {
+        cmsMode = 'swim';
+      } else if (poseMode === 'float') {
+        cmsMode = 'float';
+      } else if (poseMode === 'jump') {
+        cmsMode = 'jump';
+      } else if (poseMode === 'run' || poseMode === 'walk') {
+        cmsMode = 'move';
+      }
 
       const elapsed = nowMs * 0.001;
       const speedRatio = Math.min(1, speed / 14.0);

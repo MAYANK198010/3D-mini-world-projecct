@@ -24,6 +24,12 @@ import {
   Gauge,
   SlidersHorizontal,
   Users,
+  Heart,
+  Shield,
+  Armchair,
+  BedDouble,
+  RotateCw,
+  Swords,
 } from 'lucide-react';
 
 interface GTAHudProps {
@@ -47,6 +53,10 @@ interface GTAHudProps {
   onToggleWantedLevel: () => void;
   onOpenPauseMap: () => void;
   onEnterExitVehicle: () => void;
+  onSelectVehicleSeat?: (seatIndex: number) => void;
+  onSwitchVehicleSeat?: () => void;
+  onWorldInteract?: () => void;
+  onRespawnPlayer?: () => void;
   onCycleCamera: () => void;
   onCycleTimeOfDay: () => void;
   onExitGame: () => void;
@@ -73,10 +83,20 @@ export const GTAHud: React.FC<GTAHudProps> = ({
   onToggleWantedLevel,
   onOpenPauseMap,
   onEnterExitVehicle,
+  onSelectVehicleSeat,
+  onSwitchVehicleSeat,
+  onWorldInteract,
+  onRespawnPlayer,
   onCycleCamera,
   onCycleTimeOfDay,
   onExitGame,
 }) => {
+  const maxHp = Math.max(1, stats.maxHealth ?? 100);
+  const currentHp = Math.max(0, Math.min(maxHp, Math.round(stats.health)));
+  const hpPct = (currentHp / maxHp) * 100;
+  const hpBarColor =
+    hpPct > 60 ? 'bg-emerald-400' : hpPct > 30 ? 'bg-amber-400' : 'bg-rose-500';
+  const isPlayerInactive = stats.isActive === false;
   const isMobile = controlMode === 'mobile';
   const activeHeroMeta = CHARACTER_ROSTER.find((c) => c.id === activeCharacter) ?? CHARACTER_ROSTER[0];
   const qualityShort =
@@ -128,6 +148,33 @@ export const GTAHud: React.FC<GTAHudProps> = ({
       {/* Top Header Row */}
       {isMobile ? (
         <div className="w-full relative">
+          {/* Mobile Compact Top-Left Health Bar (Zero overlap with Top-Right controls or Minimap) */}
+          <div
+            className="fixed left-3 z-20 pointer-events-none bg-slate-950/88 border border-white/15 rounded-xl px-2.5 py-1.5 shadow-xl flex items-center gap-2"
+            style={{
+              top: 'max(10px, env(safe-area-inset-top))',
+              left: 'max(12px, env(safe-area-inset-left))',
+            }}
+          >
+            <Heart
+              className={`w-3.5 h-3.5 shrink-0 ${
+                hpPct > 60 ? 'text-emerald-400 fill-emerald-400/25' : hpPct > 30 ? 'text-amber-400 fill-amber-400/25' : 'text-rose-500 fill-rose-500/35'
+              }`}
+            />
+            <div className="flex flex-col gap-0.5">
+              <div className="w-16 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-150 ${hpBarColor}`}
+                  style={{ width: `${hpPct}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[9px] font-mono font-bold text-slate-200 leading-none">
+                <span>{currentHp}/{maxHp}</span>
+                {stats.isGuardActive && <Shield className="w-2.5 h-2.5 text-sky-400" />}
+              </div>
+            </div>
+          </div>
+
           {/* Top-Center Frosted Clock + Speedometer Stack (Matches Reference Screenshot) */}
           <div
             className={
@@ -424,30 +471,68 @@ export const GTAHud: React.FC<GTAHudProps> = ({
         </div>
       ) : (
         <div className="flex items-start justify-between w-full gap-2">
-          {/* Top-Left Full Objective Banner (PC) */}
-          <div className="pointer-events-auto bg-black/80 border border-slate-700/80 text-white px-4 py-2.5 rounded-lg shadow-2xl max-w-sm">
-            <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">
-              {stats.onRaceTrack ? '100KM Grand Racing Circuit' : 'Current Objective'}
+          {/* Top-Left Full Objective Banner + Player Health Bar (PC) */}
+          <div className="flex flex-col gap-2 max-w-sm">
+            <div className="pointer-events-auto bg-black/80 border border-slate-700/80 text-white px-4 py-2.5 rounded-lg shadow-2xl">
+              <div className="text-[10px] font-black uppercase tracking-widest text-amber-400">
+                {stats.onRaceTrack ? '100KM Grand Racing Circuit' : 'Current Objective'}
+              </div>
+              <div className="text-xs font-bold text-slate-100 mt-0.5">
+                {stats.onRaceTrack
+                  ? `KM ${(stats.trackKmMark ?? 0).toFixed(1)} / ${(stats.trackTotalKm ?? 100).toFixed(0)} KM — Full throttle on the extended East racing circuit! Hold [SHIFT] for M-Boost.`
+                  : stats.activeInteractable
+                  ? `${stats.activeInteractable.kind === 'bed' ? 'Resting on' : 'Seated on'} ${stats.activeInteractable.name} — Press [E] or [SPACE] to ${stats.activeInteractable.kind === 'bed' ? 'wake up' : 'stand up'}`
+                  : stats.inVehicle && stats.vehicleSeatRole === 'passenger'
+                  ? `Riding as Passenger in ${stats.vehicleName ?? 'Vehicle'} — Press [G] to switch seat or [F] to exit`
+                  : stats.vehicleType === 'helicopter'
+                  ? 'Helicopter: Ascend with [SPACE], descend with [SHIFT], pitch with [W/S], bank with [A/D], yaw with [Q/E]'
+                  : stats.vehicleType === 'boat'
+                  ? 'Superyacht: Cruise deep water, observe waves and fish; be careful of shallow beaches!'
+                  : stats.isSwimming && !stats.inVehicle
+                  ? 'Open Sea Swimming: Move with [WASD], fast swim [SHIFT], dive underwater [C / Q], surface [SPACE]'
+                  : stats.zoneName.includes(' - ')
+                  ? `${stats.zoneName}: Inspect infrastructure gear, sit/rest [E], or tour the 2nd-floor suite`
+                  : stats.zoneName.includes('Safehouse')
+                  ? 'Safehouse Estate: Drive East to the 100KM Racing Circuit & Mount Chiliad peak, or launch the Helo & Yacht'
+                  : stats.inVehicle
+                  ? 'Head East past Downtown for the 100KM Grand Racing Circuit, climb Mount Chiliad, or open [M] Map to fast-travel'
+                  : 'Explore buildings & benches/beds [E], strike [J], guard [K], or enter a vehicle [F / G]'}
+              </div>
+              <div className="text-[10px] text-slate-400 mt-1">
+                Press <kbd className="px-1 py-0.2 bg-slate-800 rounded text-slate-200">M</kbd> for GPS Map · <kbd className="px-1 py-0.2 bg-slate-800 rounded text-slate-200">J</kbd> Action · <kbd className="px-1 py-0.2 bg-slate-800 rounded text-slate-200">K</kbd> Guard
+              </div>
             </div>
-            <div className="text-xs font-bold text-slate-100 mt-0.5">
-              {stats.onRaceTrack
-                ? `KM ${(stats.trackKmMark ?? 0).toFixed(1)} / ${(stats.trackTotalKm ?? 100).toFixed(0)} KM — Full throttle on the extended East racing circuit! Hold [SHIFT] for M-Boost.`
-                : stats.vehicleType === 'helicopter'
-                ? 'Helicopter: Ascend with [SPACE], descend with [SHIFT], pitch with [W/S], bank with [A/D], yaw with [Q/E]'
-                : stats.vehicleType === 'boat'
-                ? 'Superyacht: Cruise deep water, observe waves and fish; be careful of shallow beaches!'
-                : stats.isSwimming && !stats.inVehicle
-                ? 'Open Sea Swimming: Move with [WASD], fast swim [SHIFT], dive underwater [C / Q], surface [SPACE]'
-                : stats.zoneName.includes(' - ')
-                ? `${stats.zoneName}: Inspect infrastructure gear, climb stairs, or tour the 2nd-floor suite`
-                : stats.zoneName.includes('Safehouse')
-                ? 'Safehouse Estate: Drive East to the 100KM Racing Circuit & Mount Chiliad peak, or launch the Helo & Yacht'
-                : stats.inVehicle
-                ? 'Head East past Downtown for the 100KM Grand Racing Circuit, climb Mount Chiliad, or open [M] Map to fast-travel'
-                : 'Climb Mount Chiliad on foot, swim & dive in the sea, explore buildings [E], or enter a vehicle [F]'}
-            </div>
-            <div className="text-[10px] text-slate-400 mt-1">
-              Press <kbd className="px-1 py-0.2 bg-slate-800 rounded text-slate-200">M</kbd> for GPS Map &amp; Fast Travel to 100KM Circuit
+
+            {/* PC Player Health Bar */}
+            <div className="pointer-events-none bg-black/82 border border-slate-700/80 rounded-lg px-3.5 py-2 shadow-xl w-64 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between text-[11px] font-bold">
+                <span className="flex items-center gap-1.5 text-slate-200 uppercase tracking-wider text-[10px]">
+                  <Heart
+                    className={`w-3.5 h-3.5 ${
+                      hpPct > 60
+                        ? 'text-emerald-400 fill-emerald-400/25'
+                        : hpPct > 30
+                        ? 'text-amber-400 fill-amber-400/25'
+                        : 'text-rose-500 fill-rose-500/35'
+                    }`}
+                  />
+                  <span>Health</span>
+                  {stats.isGuardActive && (
+                    <span className="ml-1 px-1.5 py-0.2 rounded bg-sky-500/20 border border-sky-400/40 text-sky-300 text-[9px] flex items-center gap-0.5">
+                      <Shield className="w-2.5 h-2.5" /> GUARD
+                    </span>
+                  )}
+                </span>
+                <span className="font-mono text-white">
+                  {currentHp} / {maxHp}
+                </span>
+              </div>
+              <div className="w-full h-2 bg-slate-900 rounded-full overflow-hidden border border-slate-700/70">
+                <div
+                  className={`h-full rounded-full transition-all duration-150 ${hpBarColor}`}
+                  style={{ width: `${hpPct}%` }}
+                />
+              </div>
             </div>
           </div>
 
@@ -859,21 +944,111 @@ export const GTAHud: React.FC<GTAHudProps> = ({
             )}
 
             {stats.nearVehiclePrompt && !stats.inVehicle && (
-              <button
-                type="button"
-                onClick={onEnterExitVehicle}
-                className="pointer-events-auto bg-black/95 border border-sky-400/90 text-sky-200 hover:bg-sky-950/90 px-5 py-2 rounded-xl text-xs font-bold tracking-wide shadow-2xl flex items-center gap-2.5 transition-colors cursor-pointer"
-              >
-                <span className="w-2 h-2 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]" />
-                <span>{stats.nearVehiclePrompt}</span>
-              </button>
+              <div className="pointer-events-auto flex flex-col items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={onEnterExitVehicle}
+                  className="bg-black/95 border border-sky-400/90 text-sky-200 hover:bg-sky-950/90 px-5 py-2 rounded-xl text-xs font-bold tracking-wide shadow-2xl flex items-center gap-2.5 transition-colors cursor-pointer"
+                >
+                  <span className="w-2 h-2 rounded-full bg-sky-400 shadow-[0_0_8px_#38bdf8]" />
+                  <span>{stats.nearVehiclePrompt}</span>
+                </button>
+                {stats.nearbyVehicleSeatUI && stats.nearbyVehicleSeatUI.seats.length > 1 && (
+                  <div className="bg-slate-950/92 border border-slate-700/85 rounded-xl px-2.5 py-1.5 flex flex-wrap items-center justify-center gap-1.5 shadow-xl">
+                    {stats.nearbyVehicleSeatUI.seats.map((seat) => (
+                      <button
+                        key={seat.seatIndex}
+                        type="button"
+                        disabled={seat.occupied}
+                        onClick={() => onSelectVehicleSeat?.(seat.seatIndex)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-colors ${
+                          seat.occupied
+                            ? 'bg-slate-900/80 border-slate-800 text-slate-500 cursor-not-allowed'
+                            : seat.role === 'driver'
+                            ? 'bg-sky-500/20 border-sky-400/60 text-sky-200 hover:bg-sky-500/35 cursor-pointer'
+                            : 'bg-emerald-500/15 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30 cursor-pointer'
+                        }`}
+                      >
+                        {seat.label}{seat.occupied ? ' (Full)' : ''}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             )}
 
-            {stats.nearDoorPrompt && !stats.inVehicle && (
+            {stats.inVehicle && stats.nearbyVehicleSeatUI && stats.nearbyVehicleSeatUI.seats.length > 1 && (
+              <div className="pointer-events-auto bg-slate-950/90 border border-slate-700/85 rounded-xl px-2.5 py-1 flex items-center gap-1.5 shadow-lg">
+                {stats.nearbyVehicleSeatUI.seats.map((seat) => (
+                  <button
+                    key={seat.seatIndex}
+                    type="button"
+                    disabled={seat.occupied && !seat.occupiedByLocal}
+                    onClick={() => {
+                      if (!seat.occupiedByLocal && !seat.occupied) {
+                        onSelectVehicleSeat?.(seat.seatIndex);
+                      }
+                    }}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider border transition-colors ${
+                      seat.occupiedByLocal
+                        ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                        : seat.occupied
+                        ? 'bg-slate-900 border-slate-800 text-slate-500 cursor-not-allowed'
+                        : 'bg-slate-900 border-slate-700 text-slate-200 hover:border-sky-400 cursor-pointer'
+                    }`}
+                  >
+                    {seat.label}{seat.occupiedByLocal ? ' ★' : ''}
+                  </button>
+                ))}
+                {onSwitchVehicleSeat && (
+                  <button
+                    type="button"
+                    onClick={onSwitchVehicleSeat}
+                    className="px-2 py-0.5 rounded bg-sky-600/30 hover:bg-sky-600/50 border border-sky-400/50 text-[10px] font-bold text-sky-200 cursor-pointer"
+                  >
+                    Switch [G]
+                  </button>
+                )}
+              </div>
+            )}
+
+            {stats.nearDoorPrompt && !stats.inVehicle && !stats.activeInteractable && (
               <div className="bg-black/95 border border-emerald-500/90 text-emerald-300 px-5 py-2 rounded-xl text-xs font-bold tracking-wide shadow-2xl flex items-center gap-2.5 pointer-events-auto">
                 <span className="w-2 h-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" />
                 <span>{stats.nearDoorPrompt}</span>
               </div>
+            )}
+
+            {stats.nearInteractable && !stats.inVehicle && !stats.activeInteractable && (
+              <button
+                type="button"
+                disabled={stats.nearInteractable.isFull}
+                onClick={onWorldInteract}
+                className={`pointer-events-auto px-5 py-2 rounded-xl text-xs font-bold tracking-wide shadow-2xl flex items-center gap-2 border transition-colors ${
+                  stats.nearInteractable.isFull
+                    ? 'bg-slate-950/90 border-slate-700 text-slate-400 cursor-not-allowed'
+                    : 'bg-black/95 border-amber-400/85 text-amber-200 hover:bg-amber-950/70 cursor-pointer'
+                }`}
+              >
+                {stats.nearInteractable.kind === 'bed' ? (
+                  <BedDouble className="w-4 h-4 text-amber-400" />
+                ) : (
+                  <Armchair className="w-4 h-4 text-amber-400" />
+                )}
+                <span>{stats.nearInteractable.prompt}</span>
+              </button>
+            )}
+
+            {stats.activeInteractable && !stats.inVehicle && (
+              <button
+                type="button"
+                onClick={onWorldInteract}
+                className="pointer-events-auto bg-amber-500/95 hover:bg-amber-400 text-slate-950 border border-amber-200 px-5 py-2 rounded-xl text-xs font-black tracking-wider uppercase shadow-2xl flex items-center gap-2 cursor-pointer"
+              >
+                <span>
+                  [E / SPACE] {stats.activeInteractable.kind === 'bed' ? 'WAKE UP' : 'STAND UP'}
+                </span>
+              </button>
             )}
 
             {stats.inVehicle ? (
@@ -899,7 +1074,9 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                     <Car className="w-3.5 h-3.5" />
                   )}
                   <span>
-                    {stats.vehicleType === 'helicopter'
+                    {stats.vehicleSeatRole === 'passenger'
+                      ? `PASSENGER · ${stats.vehicleName ?? 'VEHICLE'}`
+                      : stats.vehicleType === 'helicopter'
                       ? 'KAMOV KA-60'
                       : stats.vehicleType === 'boat'
                       ? 'SUPERYACHT'
@@ -911,13 +1088,19 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                   </span>
                 </span>
 
-                {stats.vehicleType === 'helicopter' ? (
+                {stats.vehicleSeatRole === 'passenger' ? (
+                  <>
+                    <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">G</kbd> Switch Seat</span>
+                    <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">V</kbd> Cam</span>
+                    <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">F</kbd> Exit</span>
+                  </>
+                ) : stats.vehicleType === 'helicopter' ? (
                   <>
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SPACE</kbd> Up</span>
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SHIFT</kbd> Down</span>
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">WASD</kbd> Fly</span>
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">Q/E</kbd> Yaw</span>
-                    <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">V</kbd> Cam</span>
+                    <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">G</kbd> Seat</span>
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">F</kbd> Exit</span>
                   </>
                 ) : (
@@ -927,10 +1110,10 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                     {stats.vehicleType !== 'boat' && (
                       <>
                         <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SHIFT</kbd> {stats.vehicleType === 'bike' ? 'Wheelie / 360°' : stats.vehicleType === 'atv' ? 'Turbo / 360°' : 'M-Boost / 360°'}</span>
-                        <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SPACE</kbd> Drift / Donut / J-Turn</span>
+                        <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SPACE</kbd> Drift</span>
                       </>
                     )}
-                    <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">V</kbd> Cam</span>
+                    <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">G</kbd> Seat</span>
                     <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">F</kbd> Exit</span>
                   </>
                 )}
@@ -954,20 +1137,51 @@ export const GTAHud: React.FC<GTAHudProps> = ({
                 <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">WASD</kbd> Move</span>
                 <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SHIFT</kbd> Sprint</span>
                 <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">SPACE</kbd> Jump</span>
-                <span>
-                  <kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">
-                    {stats.isPointerLocked ? 'MOUSE (ESC UNLOCK)' : 'CLICK TO LOCK MOUSE'}
-                  </kbd> Look
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">E</kbd> Interact</span>
+                <span className="flex items-center gap-1">
+                  <Swords className="w-3 h-3 text-amber-400" />
+                  <kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">J/K</kbd> Action/Guard
                 </span>
-                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">F</kbd> Vehicle</span>
+                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">F/G</kbd> Vehicle/Seat</span>
                 <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">U</kbd> Hero</span>
-                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">T</kbd> Day/Night</span>
-                <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">V</kbd> Cam</span>
                 <span><kbd className="px-1.5 py-0.5 bg-slate-800 rounded font-mono text-white">M</kbd> Map</span>
               </div>
             )}
           </div>
         </>
+      )}
+
+      {/* Player Inactive / Game Over Overlay — Manual Respawn Only (Never Auto-Respawns!) */}
+      {isPlayerInactive && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Player Inactive"
+          data-touch-control="true"
+          className="fixed inset-0 z-50 pointer-events-auto flex items-center justify-center bg-slate-950/78 backdrop-blur-sm p-4"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-slate-950 border border-rose-500/50 p-6 text-center shadow-2xl space-y-4">
+            <div className="mx-auto w-12 h-12 rounded-2xl bg-rose-500/15 border border-rose-400/40 flex items-center justify-center">
+              <Heart className="w-6 h-6 text-rose-400" />
+            </div>
+            <div className="space-y-1">
+              <h2 className="text-xl font-black tracking-wider uppercase text-white">
+                Out of Action
+              </h2>
+              <p className="text-xs text-slate-300">
+                Your health reached 0. Press Respawn whenever you are ready to re-enter VGrand at full health.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onRespawnPlayer}
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 active:scale-[0.98] text-slate-950 font-black text-sm tracking-widest uppercase flex items-center justify-center gap-2 shadow-xl transition-all cursor-pointer"
+            >
+              <RotateCw className="w-4 h-4" />
+              <span>RESPAWN</span>
+            </button>
+          </div>
+        </div>
       )}
     </div>
   );

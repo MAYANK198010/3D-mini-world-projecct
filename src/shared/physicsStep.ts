@@ -17,7 +17,13 @@ export type SharedPoseMode =
   | 'float'
   | 'swim'
   | 'dive'
-  | 'drive';
+  | 'drive'
+  | 'passenger'
+  | 'sit'
+  | 'rest'
+  | 'action_strike'
+  | 'action_guard'
+  | 'inactive';
 
 export interface SimEntityState {
   x: number;

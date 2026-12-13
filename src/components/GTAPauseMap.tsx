@@ -45,12 +45,12 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
 
   if (!isOpen) return null;
 
-  // Coordinate mapping: City Core (-160..160) -> SVG (100..900), smoothly clamped to [40..960] for extended East 100km Valley
+  // Coordinate mapping: Linear 2.5px/m scale across Sharu/Sapu Islands (-360) -> City Core (-160..160) -> East 100km Valley
   const worldToMap = (wx: number, wz: number) => {
     const rawMx = ((wx + 160) / 320) * 800 + 100;
     const rawMy = ((wz + 160) / 320) * 800 + 100;
     return {
-      x: Math.max(40, Math.min(955, rawMx)),
+      x: Math.max(-390, Math.min(955, rawMx)),
       y: Math.max(40, Math.min(960, rawMy))
     };
   };
@@ -66,7 +66,7 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
 
   const handleMapClick = (e: React.MouseEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    const clickSvgX = ((e.clientX - rect.left) / rect.width) * 1000;
+    const clickSvgX = -420 + ((e.clientX - rect.left) / rect.width) * 1420;
     const clickSvgY = ((e.clientY - rect.top) / rect.height) * 1000;
 
     const wPos = mapToWorld(clickSvgX, clickSvgY);
@@ -138,8 +138,8 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
         {/* Full Interactive Vector & Topographic Map */}
         <div className="h-[52%] sm:h-auto sm:flex-1 relative bg-[#0a1624] overflow-hidden flex items-center justify-center shrink-0 sm:shrink">
           <svg
-            viewBox="0 0 1000 1000"
-            className="w-full h-full max-w-[90vh] max-h-full cursor-crosshair"
+            viewBox="-420 0 1420 1000"
+            className="w-full h-full max-h-full cursor-crosshair"
             onClick={handleMapClick}
           >
             {/* Background Grid */}
@@ -148,12 +148,42 @@ export const GTAPauseMap: React.FC<GTAPauseMapProps> = ({
                 <path d="M 40 0 L 0 0 0 40" fill="none" stroke="rgba(255,255,255,0.04)" strokeWidth="1" />
               </pattern>
             </defs>
-            <rect width="1000" height="1000" fill="url(#grid)" />
+            <rect x="-420" y="0" width="1420" height="1000" fill="url(#grid)" />
 
             {/* Ocean (West side) */}
-            <rect x="0" y="0" width="320" height="1000" fill="#061c30" />
-            <text x="120" y="500" fill="rgba(255,255,255,0.15)" fontSize="28" fontWeight="bold" transform="rotate(-90 120 500)">
+            <rect x="-420" y="0" width="740" height="1000" fill="#061c30" />
+            <text x="140" y="510" fill="rgba(255,255,255,0.14)" fontSize="24" fontWeight="bold" transform="rotate(-90 140 510)">
               ARABIAN SEA / OCEAN
+            </text>
+
+            {/* SHARU'S SOVEREIGN EMPIRE ISLAND (World's #1 Richest — $480B, center -150, 200, r=190) */}
+            <circle cx="-150" cy="200" r="190" fill="#7c6d4a" stroke="#facc15" strokeWidth="4" />
+            <circle cx="-150" cy="200" r="142" fill="#1b4328" />
+            {/* Sharu Gold Palace, Mega-Garage, Helipad & Mega-Ship Pier */}
+            <rect x="-230" y="160" width="90" height="80" rx="8" fill="#ca8a04" stroke="#fef08a" strokeWidth="3" />
+            <rect x="-148" y="100" width="85" height="30" rx="5" fill="#334155" stroke="#f59e0b" strokeWidth="2" />
+            <rect x="30" y="188" width="62" height="24" rx="4" fill="#92400e" />
+            <rect x="64" y="108" width="60" height="20" rx="8" fill="#fef3c7" stroke="#facc15" strokeWidth="2" />
+            <text x="-150" y="74" textAnchor="middle" fill="#fde047" fontSize="16" fontWeight="900">
+              👑 SHARU&apos;S SOVEREIGN ISLAND ($480B)
+            </text>
+            <text x="-150" y="290" textAnchor="middle" fill="#fef08a" fontSize="12" fontWeight="bold">
+              GOLD PALACE · MEGA-GARAGE · 48M SHIP
+            </text>
+
+            {/* SAPU'S ROYAL ESTATE ISLAND (Billionaire Mogul — $95B, center -112.5, 812.5, r=140) */}
+            <circle cx="-112.5" cy="812.5" r="140" fill="#6f6246" stroke="#38bdf8" strokeWidth="3.5" />
+            <circle cx="-112.5" cy="812.5" r="102" fill="#163c33" />
+            {/* Sapu Sapphire Palace, Luxury Garage & Yacht Pier */}
+            <rect x="-172" y="782" width="65" height="60" rx="6" fill="#0284c7" stroke="#bae6fd" strokeWidth="2.5" />
+            <rect x="-115" y="738" width="60" height="24" rx="4" fill="#334155" stroke="#38bdf8" strokeWidth="2" />
+            <rect x="22" y="803" width="46" height="19" rx="4" fill="#92400e" />
+            <rect x="52" y="852" width="46" height="16" rx="6" fill="#1e3a8a" stroke="#7dd3fc" strokeWidth="2" />
+            <text x="-112.5" y="712" textAnchor="middle" fill="#7dd3fc" fontSize="15" fontWeight="900">
+              💎 SAPU&apos;S ROYAL ISLAND ($95B)
+            </text>
+            <text x="-112.5" y="892" textAnchor="middle" fill="#bae6fd" fontSize="12" fontWeight="bold">
+              SAPPHIRE PALACE · GARAGE · 32M SHIP
             </text>
 
             {/* Sandy Coastline */}

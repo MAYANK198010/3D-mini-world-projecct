@@ -18,6 +18,11 @@ import {
   Zap,
   RotateCcw,
   RotateCw,
+  Armchair,
+  BedDouble,
+  Swords,
+  Shield,
+  Users,
 } from 'lucide-react';
 import { PlayerStats } from '../types';
 
@@ -29,6 +34,10 @@ interface MobileControlsProps {
   onSprintToggle: (active: boolean) => void;
   onJump: () => void;
   onEnterExitVehicle: () => void;
+  onSwitchVehicleSeat?: () => void;
+  onWorldInteract?: () => void;
+  onActionStrike?: () => void;
+  onActionGuard?: (active: boolean) => void;
   onDoorInteract: () => void;
   onHorn: () => void;
 }
@@ -441,6 +450,10 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onSprintToggle,
   onJump,
   onEnterExitVehicle,
+  onSwitchVehicleSeat,
+  onWorldInteract,
+  onActionStrike,
+  onActionGuard,
   onDoorInteract,
   onHorn,
 }) => {
@@ -487,9 +500,15 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
     onEnterExitVehicle();
   };
 
-  const isHelo = stats.inVehicle && stats.vehicleType === 'helicopter';
-  const isDriving = stats.inVehicle && !isHelo;
-  const isSwimming = !stats.inVehicle && Boolean(stats.isSwimming);
+  if (stats.isActive === false) {
+    return null;
+  }
+
+  const isPassenger = stats.inVehicle && stats.vehicleSeatRole === 'passenger';
+  const isHelo = stats.inVehicle && !isPassenger && stats.vehicleType === 'helicopter';
+  const isDriving = stats.inVehicle && !isPassenger && !isHelo;
+  const isSeatedOrResting = !stats.inVehicle && Boolean(stats.activeInteractable);
+  const isSwimming = !stats.inVehicle && !isSeatedOrResting && Boolean(stats.isSwimming);
   const isBoat = stats.vehicleType === 'boat';
   const isBike = stats.vehicleType === 'bike';
 
@@ -507,39 +526,112 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   return (
     <div className="fixed inset-0 z-30 pointer-events-none select-none">
       {/* ================= LEFT THUMB ZONE ================= */}
-      <div
-        className="fixed pointer-events-auto flex items-end"
-        style={{ left: sideInsetLeft, bottom: bottomOffset }}
-      >
-        {isDriving ? (
-          /* Large Frosted Left / Right Steering Pads with Smooth Thumb-Slide Support */
-          <SteeringPad
-            isPortrait={isPortrait}
-            onSteerKeys={(left, right) => {
-              onKeyChange('KeyA', left);
-              onKeyChange('KeyD', right);
-            }}
-          />
-        ) : (
-          /* 360° Analog Virtual Joystick for On-Foot, Swimming/Diving & Helicopter Cyclic */
-          <VirtualJoystick
-            label={isHelo ? 'CYCLIC' : isSwimming ? 'SWIM' : 'MOVE'}
-            compact={isPortrait}
-            onChange={onJoystickChange}
-          />
-        )}
-      </div>
+      {!isPassenger && !isSeatedOrResting && (
+        <div
+          className="fixed pointer-events-auto flex items-end"
+          style={{ left: sideInsetLeft, bottom: bottomOffset }}
+        >
+          {isDriving ? (
+            /* Large Frosted Left / Right Steering Pads with Smooth Thumb-Slide Support */
+            <SteeringPad
+              isPortrait={isPortrait}
+              onSteerKeys={(left, right) => {
+                onKeyChange('KeyA', left);
+                onKeyChange('KeyD', right);
+              }}
+            />
+          ) : (
+            /* 360° Analog Virtual Joystick for On-Foot, Swimming/Diving & Helicopter Cyclic */
+            <VirtualJoystick
+              label={isHelo ? 'CYCLIC' : isSwimming ? 'SWIM' : 'MOVE'}
+              compact={isPortrait}
+              onChange={onJoystickChange}
+            />
+          )}
+        </div>
+      )}
 
       {/* ================= RIGHT THUMB ZONE ================= */}
       <div
         className="fixed pointer-events-auto flex flex-col items-end gap-2.5"
         style={{ right: sideInsetRight, bottom: bottomOffset }}
       >
-        {isDriving ? (
+        {isPassenger ? (
+          <div className="flex items-center gap-2">
+            {onSwitchVehicleSeat && (
+              <button
+                type="button"
+                data-touch-control="true"
+                onContextMenu={(e) => e.preventDefault()}
+                onPointerDown={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  onSwitchVehicleSeat();
+                }}
+                className="touch-none select-none h-11 px-4 rounded-2xl bg-sky-600/95 active:scale-95 border-2 border-sky-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
+              >
+                <Users className="w-4 h-4" />
+                <span>SEAT</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-touch-control="true"
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                e.preventDefault();
+                handleSafeEnterExit();
+              }}
+              className="touch-none select-none h-11 px-4 rounded-2xl bg-gradient-to-b from-amber-400 to-orange-500 active:scale-95 border border-amber-200/75 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
+            >
+              <LogOut className="w-4 h-4" />
+              <span>EXIT</span>
+            </button>
+          </div>
+        ) : isSeatedOrResting ? (
+          <button
+            type="button"
+            data-touch-control="true"
+            onContextMenu={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              e.preventDefault();
+              onWorldInteract?.();
+            }}
+            className="touch-none select-none h-12 px-5 rounded-2xl bg-amber-400 active:scale-95 border-2 border-amber-100 text-slate-950 font-black text-xs tracking-wider uppercase flex items-center gap-2 shadow-2xl"
+          >
+            {stats.activeInteractable?.kind === 'bed' ? (
+              <BedDouble className="w-4 h-4" />
+            ) : (
+              <Armchair className="w-4 h-4" />
+            )}
+            <span>{stats.activeInteractable?.kind === 'bed' ? 'WAKE UP' : 'STAND UP'}</span>
+          </button>
+        ) : isDriving ? (
           /* EXACT 2-COLUMN DRIVING CLUSTER MATCHING REFERENCE SCREENSHOT */
           <div className={`flex flex-col items-end ${isPortrait ? 'gap-2' : 'gap-2.5'}`}>
-            {/* Row 1: Horn + Orange EXIT */}
+            {/* Row 1: Seat Switch + Horn + Orange EXIT */}
             <div className={`flex items-center ${isPortrait ? 'gap-2' : 'gap-2.5'}`}>
+              {onSwitchVehicleSeat && (stats.nearbyVehicleSeatUI?.seats.length ?? 0) > 1 && (
+                <button
+                  type="button"
+                  data-touch-control="true"
+                  aria-label="Switch Seat"
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onSwitchVehicleSeat();
+                  }}
+                  className={`touch-none select-none ${
+                    isPortrait ? 'w-11 h-10' : 'w-12 h-11'
+                  } rounded-2xl bg-slate-950/85 active:scale-95 border border-sky-400/50 text-sky-300 flex items-center justify-center shadow-lg transition-transform duration-75`}
+                >
+                  <Users className="w-4 h-4" />
+                </button>
+              )}
+
               <button
                 type="button"
                 data-touch-control="true"
@@ -769,9 +861,9 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             </div>
           </div>
         ) : (
-          /* ON-FOOT CONTROLS: Contextual Door/Enter + Sprint + Jump */
-          <div className="flex flex-col items-end gap-2.5">
-            <div className="flex items-center gap-2">
+          /* ON-FOOT CONTROLS: Contextual Door/Sit/Rest/Enter/Pax + Action/Guard + Sprint + Jump */
+          <div className="flex flex-col items-end gap-2">
+            <div className="flex items-center gap-2 flex-wrap justify-end">
               {stats.nearDoorPrompt && (
                 <button
                   type="button"
@@ -782,14 +874,35 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                     e.preventDefault();
                     onDoorInteract();
                   }}
-                  className="touch-none select-none h-11 px-4 rounded-2xl bg-emerald-600/95 active:scale-95 border-2 border-emerald-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
+                  className="touch-none select-none h-10 px-3.5 rounded-2xl bg-emerald-600/95 active:scale-95 border-2 border-emerald-200 text-white font-black text-[11px] tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
                 >
                   <DoorOpen className="w-4 h-4" />
                   <span>DOOR</span>
                 </button>
               )}
 
-              {stats.nearVehiclePrompt && (
+              {stats.nearInteractable && !stats.nearInteractable.isFull && onWorldInteract && (
+                <button
+                  type="button"
+                  data-touch-control="true"
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onWorldInteract();
+                  }}
+                  className="touch-none select-none h-10 px-3.5 rounded-2xl bg-amber-500/95 active:scale-95 border-2 border-amber-200 text-slate-950 font-black text-[11px] tracking-wider uppercase flex items-center gap-1.5 shadow-xl"
+                >
+                  {stats.nearInteractable.kind === 'bed' ? (
+                    <BedDouble className="w-4 h-4" />
+                  ) : (
+                    <Armchair className="w-4 h-4" />
+                  )}
+                  <span>{stats.nearInteractable.kind === 'bed' ? 'REST' : 'SIT'}</span>
+                </button>
+              )}
+
+              {stats.nearVehiclePrompt && !stats.nearbyVehicleSeatUI?.isFull && (
                 <button
                   type="button"
                   data-touch-control="true"
@@ -799,13 +912,68 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
                     e.preventDefault();
                     handleSafeEnterExit();
                   }}
-                  className="touch-none select-none h-11 px-4 rounded-2xl bg-sky-600/95 active:scale-95 border-2 border-sky-200 text-white font-black text-xs tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_18px_rgba(56,189,248,0.45)]"
+                  className="touch-none select-none h-10 px-3.5 rounded-2xl bg-sky-600/95 active:scale-95 border-2 border-sky-200 text-white font-black text-[11px] tracking-wider uppercase flex items-center gap-1.5 shadow-[0_0_18px_rgba(56,189,248,0.45)]"
                 >
                   <Car className="w-4 h-4" />
-                  <span>ENTER</span>
+                  <span>{stats.nearbyVehicleSeatUI && !stats.nearbyVehicleSeatUI.hasFreeDriverSeat ? 'RIDE' : 'ENTER'}</span>
+                </button>
+              )}
+
+              {stats.nearbyVehicleSeatUI?.hasFreePassengerSeat && stats.nearbyVehicleSeatUI?.hasFreeDriverSeat && onSwitchVehicleSeat && (
+                <button
+                  type="button"
+                  data-touch-control="true"
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onSwitchVehicleSeat();
+                  }}
+                  className="touch-none select-none h-10 px-3 rounded-2xl bg-emerald-700/95 active:scale-95 border border-emerald-300/75 text-white font-black text-[10px] tracking-wider uppercase flex items-center gap-1 shadow-lg"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>PAX</span>
                 </button>
               )}
             </div>
+
+            {/* Stylized Action (Strike) & Guard Row */}
+            {(onActionStrike || onActionGuard) && (
+              <div className="flex items-center gap-2">
+                {onActionGuard && (
+                  <HoldTouchButton
+                    ariaLabel="Guard Block"
+                    onHoldChange={onActionGuard}
+                    className={`${
+                      isPortrait ? 'w-12 h-10' : 'w-14 h-11'
+                    } rounded-2xl bg-slate-950/85 border border-sky-400/50 text-sky-200 shadow-lg`}
+                    activeClassName="!bg-sky-500 !border-white !text-slate-950"
+                  >
+                    <Shield className="w-4 h-4" />
+                    <span className="text-[8px] font-black uppercase">GUARD</span>
+                  </HoldTouchButton>
+                )}
+                {onActionStrike && (
+                  <button
+                    type="button"
+                    data-touch-control="true"
+                    aria-label="Action Strike"
+                    onContextMenu={(e) => e.preventDefault()}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      onActionStrike();
+                    }}
+                    className={`touch-none select-none ${
+                      isPortrait ? 'w-14 h-10' : 'w-16 h-11'
+                    } rounded-2xl bg-gradient-to-b from-amber-500 to-orange-600 active:scale-95 border border-amber-200/80 text-white font-black text-[9px] uppercase flex flex-col items-center justify-center shadow-lg`}
+                  >
+                    <Swords className="w-4 h-4" />
+                    <span>ACTION</span>
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="flex items-end gap-2.5">
               <button

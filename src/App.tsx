@@ -12,6 +12,7 @@ import { GTAHud } from './components/GTAHud';
 import { MobileControls } from './components/MobileControls';
 import { SettingsModal } from './components/SettingsModal';
 import { PerformanceOverlay } from './components/PerformanceOverlay';
+import { MultiplayerDiagnosticsPanel } from './components/MultiplayerDiagnosticsPanel';
 import { ActiveLobbyState, MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import {
   GameMode,
@@ -20,6 +21,7 @@ import {
   CharacterSkinId,
   GraphicsSettings,
   PerformanceSnapshot,
+  MultiplayerDiagnosticsSnapshot,
   ConnectionStatus,
   RoomListing,
   SessionMode,
@@ -76,6 +78,8 @@ export default function App() {
     loadSavedGraphicsSettings(env.isLowPowerMobile)
   );
   const [perfSnapshot, setPerfSnapshot] = useState<PerformanceSnapshot | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState<boolean>(false);
+  const [diagSnapshot, setDiagSnapshot] = useState<MultiplayerDiagnosticsSnapshot | null>(null);
 
   // Multiplayer States (strictly dormant until user explicitly enters Multiplayer)
   const [username, setUsername] = useState<string>(() => loadSavedUsername());
@@ -129,6 +133,21 @@ export default function App() {
       onVehicleSync: (vehicles, localSessionId) => {
         gta.syncRemoteVehicles(vehicles, localSessionId);
       },
+      onVehicleSeatResult: (result) => {
+        gta.applyVehicleSeatResult(result, mp.getSessionId() ?? 'local');
+      },
+      onWorldInteractResult: (result) => {
+        gta.applyWorldInteractResult(result);
+      },
+      onInteractablesSync: (entries) => {
+        gta.syncServerInteractables(entries);
+      },
+      onLocalPlayerAuthoritativeSync: (sync) => {
+        gta.syncLocalAuthoritativePlayer(sync);
+      },
+      onNpcHealthSync: (npcs) => {
+        gta.syncServerNpcHealth(npcs);
+      },
       onTimeCycleSync: (timeCycle) => {
         if (sessionModeRef.current === 'multiplayer') {
           gta.syncMultiplayerTimeCycle(timeCycle);
@@ -179,6 +198,7 @@ export default function App() {
 
     const gta = new GTAScene(canvasMountRef.current);
     gtaSceneRef.current = gta;
+    gta.setSimulationMode('OFFLINE');
 
     setBlips(gta.world.blips);
     setActiveCharacter(gta.player.activeCharacter);
@@ -198,17 +218,41 @@ export default function App() {
       }
     };
 
+    gta.player.onVehicleSeatAction = (action, vehicleId, seatIndex) => {
+      if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
+        mpClientRef.current.sendVehicleSeatAction({ action, vehicleId, seatIndex });
+      }
+    };
+
+    gta.player.onWorldInteractAction = (action, objectId, slotIndex) => {
+      if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
+        mpClientRef.current.sendWorldInteract({ action, objectId, slotIndex });
+      }
+    };
+
+    gta.player.onPlayerAction = (action, active, targetNpcId) => {
+      if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
+        const protoAction = action === 'strike' ? 'strike' : active ? 'guard_start' : 'guard_end';
+        mpClientRef.current.sendPlayerAction({ action: protoAction, targetNpcId });
+      }
+    };
+
+    gta.player.onRequestRespawn = () => {
+      if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
+        mpClientRef.current.sendPlayerRespawn();
+      }
+    };
+
+    gta.onDriverSnapshotEmit = (snap) => {
+      if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
+        mpClientRef.current.sendVehicleSnapshot(snap);
+      }
+    };
+
     gta.player.onDoorToggled = (doorId) => {
       if (sessionModeRef.current === 'multiplayer' && mpClientRef.current?.isConnected()) {
         mpClientRef.current.sendDoorToggle(doorId);
       }
-    };
-
-    gta.player.canEnterVehicle = (vehicleId) => {
-      if (sessionModeRef.current !== 'multiplayer' || !mpClientRef.current?.isConnected()) {
-        return true;
-      }
-      return !gta.isVehicleOccupiedByRemote(vehicleId);
     };
 
     gta.onStatsUpdate = (stats) => {
@@ -284,12 +328,31 @@ export default function App() {
         gtaSceneRef.current?.setGameMode('playing');
       } else if (e.code === 'KeyT' && gameMode === 'playing') {
         gtaSceneRef.current?.cycleTimeOfDay();
+      } else if (e.code === 'F9') {
+        e.preventDefault();
+        setDiagnosticsOpen((prev) => !prev);
       }
     };
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [gameMode, settingsOpen, lobbyOpen]);
+
+  // Poll developer-only multiplayer diagnostics ONLY while panel is explicitly open (zero idle overhead)
+  useEffect(() => {
+    if (!diagnosticsOpen) {
+      setDiagSnapshot(null);
+      return;
+    }
+    const updateDiag = () => {
+      if (gtaSceneRef.current) {
+        setDiagSnapshot(gtaSceneRef.current.getMultiplayerDiagnostics());
+      }
+    };
+    updateDiag();
+    const timer = window.setInterval(updateDiag, 250);
+    return () => window.clearInterval(timer);
+  }, [diagnosticsOpen]);
 
   const refreshMultiplayerState = useCallback(async () => {
     const mp = getOrCreateMultiplayerClient();
@@ -324,8 +387,7 @@ export default function App() {
     if (mpClientRef.current) {
       void mpClientRef.current.leaveRoom();
     }
-    gtaSceneRef.current?.remotePlayers.clearAll();
-    gtaSceneRef.current?.clearRemoteVehicles();
+    gtaSceneRef.current?.setSimulationMode('OFFLINE');
     gtaSceneRef.current?.updateNetworkTelemetry({
       pingMs: 0,
       jitterMs: 0,
@@ -467,6 +529,8 @@ export default function App() {
   const handleEnterMultiplayerWorld = useCallback(() => {
     sessionModeRef.current = 'multiplayer';
     setSessionMode('multiplayer');
+    const sid = mpClientRef.current?.getSessionId() ?? 'local';
+    gtaSceneRef.current?.setSimulationMode('ONLINE', sid);
     setLobbyOpen(false);
     setGameMode('playing');
     gtaSceneRef.current?.setControlMode(controlMode);
@@ -476,8 +540,7 @@ export default function App() {
 
   const handleLeaveRoom = useCallback(async () => {
     await mpClientRef.current?.leaveRoom();
-    gtaSceneRef.current?.remotePlayers.clearAll();
-    gtaSceneRef.current?.clearRemoteVehicles();
+    gtaSceneRef.current?.setSimulationMode('OFFLINE');
     sessionModeRef.current = 'singleplayer';
     setSessionMode('singleplayer');
     setActiveLobby(null);
@@ -551,6 +614,30 @@ export default function App() {
 
   const handleEnterExitVehicle = useCallback(() => {
     gtaSceneRef.current?.player.triggerEnterExitVehicle();
+  }, []);
+
+  const handleSelectVehicleSeat = useCallback((seatIndex: number) => {
+    gtaSceneRef.current?.player.triggerSelectVehicleSeat(seatIndex);
+  }, []);
+
+  const handleSwitchVehicleSeat = useCallback(() => {
+    gtaSceneRef.current?.player.triggerEnterPassengerOrSwitchSeat();
+  }, []);
+
+  const handleWorldInteract = useCallback(() => {
+    gtaSceneRef.current?.player.triggerWorldInteract();
+  }, []);
+
+  const handleActionStrike = useCallback(() => {
+    gtaSceneRef.current?.player.triggerActionStrike();
+  }, []);
+
+  const handleActionGuard = useCallback((active: boolean) => {
+    gtaSceneRef.current?.player.setActionGuard(active);
+  }, []);
+
+  const handleRespawnPlayer = useCallback(() => {
+    gtaSceneRef.current?.player.requestRespawn();
   }, []);
 
   const handleDoorInteract = useCallback(() => {
@@ -649,6 +736,10 @@ export default function App() {
             onToggleWantedLevel={handleToggleWantedLevel}
             onOpenPauseMap={handleOpenPauseMap}
             onEnterExitVehicle={handleEnterExitVehicle}
+            onSelectVehicleSeat={handleSelectVehicleSeat}
+            onSwitchVehicleSeat={handleSwitchVehicleSeat}
+            onWorldInteract={handleWorldInteract}
+            onRespawnPlayer={handleRespawnPlayer}
             onCycleCamera={() => gtaSceneRef.current?.player.cycleCameraMode()}
             onCycleTimeOfDay={() => gtaSceneRef.current?.cycleTimeOfDay()}
             onExitGame={handleExitGame}
@@ -678,6 +769,10 @@ export default function App() {
               onSprintToggle={handleSprintToggle}
               onJump={handleJump}
               onEnterExitVehicle={handleEnterExitVehicle}
+              onSwitchVehicleSeat={handleSwitchVehicleSeat}
+              onWorldInteract={handleWorldInteract}
+              onActionStrike={handleActionStrike}
+              onActionGuard={handleActionGuard}
               onDoorInteract={handleDoorInteract}
               onHorn={handleHorn}
             />
@@ -710,6 +805,14 @@ export default function App() {
         />
       )}
 
+      {/* 4B. Developer-Only Multiplayer Vehicle Sync Diagnostics (off by default, F9 / Settings) */}
+      {diagnosticsOpen && diagSnapshot && (
+        <MultiplayerDiagnosticsPanel
+          snapshot={diagSnapshot}
+          onClose={() => setDiagnosticsOpen(false)}
+        />
+      )}
+
       {/* 5. Graphics, FPS Cap & Performance Settings Modal */}
       <SettingsModal
         isOpen={settingsOpen}
@@ -720,6 +823,8 @@ export default function App() {
         onChangeControlMode={setControlMode}
         isMuted={isMuted}
         onToggleMute={handleToggleMute}
+        showDiagnostics={diagnosticsOpen}
+        onToggleDiagnostics={() => setDiagnosticsOpen((prev) => !prev)}
       />
 
       {/* 6. Online Multiplayer Lobby, Room Browser & Moderation Modal */}

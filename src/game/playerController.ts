@@ -4,13 +4,32 @@
  */
 
 import * as THREE from 'three';
-import { PlayerStats, ControlMode, CharacterSkinId } from '../types';
+import {
+  PlayerStats,
+  ControlMode,
+  CharacterSkinId,
+  SimulationMode,
+  ActiveInteractableState,
+  NearbyInteractableUI,
+  NearbyVehicleSeatUI,
+} from '../types';
 import { DriveableVehicle, InteractiveDoor, WalkableSurface, INFRASTRUCTURE_BUILDING_THEMES, getTerrainElevation, getWaveHeight, getDistanceOutsideCoast } from './worldGenerator';
 import { RaceTrackData } from './raceTrack';
 import { gameAudio } from '../audio/soundEngine';
 import { ParticleSystem } from './particles';
 import { SpatialColliderGrid, SolidCollisionResult } from '../shared/spatialGrid';
-import { InputFlag } from '../shared/protocol';
+import {
+  InputFlag,
+  PLAYER_ACTION_COOLDOWN_MS,
+  PLAYER_STRIKE_DAMAGE,
+  PLAYER_STRIKE_RANGE_M,
+  VehicleSeatResultMessage,
+  WorldInteractResultMessage,
+} from '../shared/protocol';
+import { clampToCoastalBarrier, SHARU_ISLAND, SAPU_ISLAND } from '../shared/terrainMath';
+import { DEFAULT_MAX_HEALTH, HealthComponent } from '../shared/healthSystem';
+import { getVehicleSeatDef, getVehicleSeats } from '../shared/vehicleSeats';
+import { InteractableSlotDef, WorldInteractableDef } from '../shared/worldInteractables';
 import {
   CHARACTER_ROSTER,
   UploadedCharacterModelId,
@@ -60,8 +79,35 @@ export class PlayerController {
   private oxygenLevel: number = 100;
   public onCharacterChange?: (skin: CharacterSkinId) => void;
   public onVehicleStateChange?: (action: 'enter' | 'exit', vehicleId: string) => void;
+  public onVehicleSeatAction?: (action: 'enter' | 'exit' | 'switch', vehicleId: string, seatIndex?: number) => void;
+  public onWorldInteractAction?: (action: 'enter' | 'exit', objectId: string, slotIndex?: number) => void;
+  public onPlayerAction?: (action: 'strike' | 'guard', active?: boolean, targetNpcId?: string) => void;
+  public onRequestRespawn?: () => void;
   public onDoorToggled?: (doorId: string, isOpen: boolean) => void;
-  public canEnterVehicle?: (vehicleId: string) => boolean;
+  public canEnterVehicle?: (vehicleId: string, seatIndex?: number) => boolean;
+  public buildNearbyVehicleSeatUI?: (vehicle: DriveableVehicle, localSeatIndex: number) => NearbyVehicleSeatUI;
+  public setOfflineVehicleSeat?: (vehicleId: string, seatIndex: number, occupied: boolean) => void;
+  public findNearestInteractable?: (pos: THREE.Vector3) => { def: WorldInteractableDef; ui: NearbyInteractableUI; distance: number } | null;
+  public getInteractableDef?: (objectId: string) => WorldInteractableDef | undefined;
+  public getInteractableSlot?: (objectId: string, slotIndex: number) => InteractableSlotDef | undefined;
+  public occupyOfflineInteractable?: (objectId: string, preferredSlot?: number) => number;
+  public releaseOfflineInteractable?: (objectId: string) => void;
+  public onLocalStrikeHitCheck?: (origin: THREE.Vector3, forwardX: number, forwardZ: number, rangeM: number, damage: number) => { hitNpcId: string | null };
+
+  // Simulation Mode, Multi-Seat, World Interaction, Stylized Action & Health State
+  public simulationMode: SimulationMode = 'OFFLINE';
+  public readonly health = new HealthComponent(DEFAULT_MAX_HEALTH);
+  public vehicleSeatIndex: number = -1;
+  public vehicleSeatRole: 'driver' | 'passenger' | 'none' = 'none';
+  public activeInteractable: ActiveInteractableState | null = null;
+  private nearestInteractable: { def: WorldInteractableDef; ui: NearbyInteractableUI; distance: number } | null = null;
+  private actionState: 'none' | 'strike' | 'guard' = 'none';
+  private actionStrikeTimer: number = 0;
+  private actionCooldownTimer: number = 0;
+  private isGuarding: boolean = false;
+  private respawnRequestPending: boolean = false;
+  private pendingSeatRequestAtMs: number = 0;
+  private readonly scratchSeatOffset = new THREE.Vector3();
   private chestGroup: THREE.Group;
   private headGroup: THREE.Group;
   private leftArmGroup: THREE.Group;
@@ -92,7 +138,9 @@ export class PlayerController {
   public inVehicle: boolean = false;
   public activeVehicle: DriveableVehicle | null = null;
   public stats: PlayerStats = {
-    health: 100,
+    health: DEFAULT_MAX_HEALTH,
+    maxHealth: DEFAULT_MAX_HEALTH,
+    isActive: true,
     armor: 100,
     cash: 1250000,
     wantedLevel: 0,
@@ -100,11 +148,18 @@ export class PlayerController {
     speedKmh: 0,
     inVehicle: false,
     vehicleType: 'none',
+    vehicleSeatIndex: -1,
+    vehicleSeatRole: 'none',
     activeCharacter: 'luffy',
     gear: '1',
     rpm: 900,
     clockTime: '12:00',
-    isDrifting: false
+    isDrifting: false,
+    actionState: 'none',
+    isGuardActive: false,
+    nearInteractable: null,
+    activeInteractable: null,
+    nearbyVehicleSeatUI: null,
   };
 
   // Realism Physics & Dynamics Systems
@@ -588,7 +643,7 @@ export class PlayerController {
    */
   private updatePlayerCMSPose(delta: number) {
     this.avatarElapsedTime += delta;
-    this.playerShadowDisc.visible = !this.inVehicle && !this.isCurrentlySwimming;
+    this.playerShadowDisc.visible = !this.inVehicle && !this.isCurrentlySwimming && this.health.isActive;
 
     const v = this.activeVehicle;
     let mode: CMSPoseMode = 'idle';
@@ -597,8 +652,14 @@ export class PlayerController {
     let verticalSpeed = 0;
     let bikeTorsoPitch: number | undefined;
 
-    if (this.inVehicle && v) {
-      if (v.type === 'bike') {
+    if (!this.health.isActive) {
+      mode = 'inactive';
+    } else if (this.inVehicle && v) {
+      if (this.vehicleSeatRole === 'passenger') {
+        mode = v.type === 'bike' ? 'bike' : 'passenger';
+        speedRatio = Math.min(1, Math.abs(v.speed) / Math.max(1, v.maxSpeed));
+        bikeTorsoPitch = v.type === 'bike' ? 0.34 : undefined;
+      } else if (v.type === 'bike') {
         mode = 'bike';
         speedRatio = Math.min(1, Math.abs(v.speed) / Math.max(1, v.maxSpeed));
         steerAngle = v.forkPivot ? v.forkPivot.rotation.y : v.steerAngle;
@@ -612,7 +673,17 @@ export class PlayerController {
       } else if (v.type === 'boat') {
         mode = 'boat';
         steerAngle = v.steerAngle;
+      } else {
+        mode = 'drive';
+        steerAngle = v.steerAngle;
       }
+    } else if (this.activeInteractable) {
+      mode = this.activeInteractable.kind === 'bed' ? 'rest' : 'sit';
+    } else if (this.actionStrikeTimer > 0) {
+      mode = 'action_strike';
+      speedRatio = 1 - Math.min(1, this.actionStrikeTimer / 0.34);
+    } else if (this.isGuarding) {
+      mode = 'action_guard';
     } else if (this.isCurrentlySwimming) {
       mode = this.swimPoseMode;
       const swimSpeedMag = Math.hypot(this.currentSpeed, this.verticalSwimVel);
@@ -685,9 +756,15 @@ export class PlayerController {
     this.virtualJoyX = 0;
     this.virtualJoyY = 0;
     this.virtualSprint = false;
+    this.isGuarding = false;
   }
 
   public triggerJump() {
+    if (!this.health.isActive) return;
+    if (this.activeInteractable) {
+      this.exitInteractable(true);
+      return;
+    }
     if (!this.inVehicle && !this.isJumping) {
       this.isJumping = true;
       this.playerVelocity.y = 7.5;
@@ -696,11 +773,67 @@ export class PlayerController {
   }
 
   public triggerDoorInteract() {
-    this.interactWithNearbyDoor();
+    if (!this.health.isActive) return;
+    this.triggerUnifiedInteract();
+  }
+
+  public triggerWorldInteract() {
+    if (!this.health.isActive) return;
+    if (this.activeInteractable) {
+      this.exitInteractable(true);
+      return;
+    }
+    if (!this.inVehicle && this.nearestInteractable && !this.nearestInteractable.ui.isFull) {
+      this.requestEnterInteractable(this.nearestInteractable.def);
+    }
+  }
+
+  public triggerActionStrike() {
+    if (!this.health.isActive || this.inVehicle || this.activeInteractable || this.isCurrentlySwimming) return;
+    if (this.actionCooldownTimer > 0) return;
+
+    this.actionCooldownTimer = PLAYER_ACTION_COOLDOWN_MS / 1000;
+    this.actionStrikeTimer = 0.34;
+    this.actionState = 'strike';
+    this.isGuarding = false;
+
+    const fwdX = Math.sin(this.playerHeading);
+    const fwdZ = Math.cos(this.playerHeading);
+    if (this.particleSystem) {
+      this.particleSystem.emitCollisionSparks(
+        this.playerPosition.x + fwdX * 0.9,
+        this.playerPosition.y + 1.2,
+        this.playerPosition.z + fwdZ * 0.9,
+        4
+      );
+    }
+
+    const hit = this.onLocalStrikeHitCheck?.(
+      this.playerPosition,
+      fwdX,
+      fwdZ,
+      PLAYER_STRIKE_RANGE_M,
+      PLAYER_STRIKE_DAMAGE
+    );
+    this.onPlayerAction?.('strike', true, hit?.hitNpcId ?? undefined);
+  }
+
+  public setActionGuard(active: boolean) {
+    if (!this.health.isActive || this.inVehicle || this.activeInteractable || this.isCurrentlySwimming) {
+      if (this.isGuarding) {
+        this.isGuarding = false;
+        this.onPlayerAction?.('guard', false);
+      }
+      return;
+    }
+    if (this.isGuarding === active) return;
+    this.isGuarding = active;
+    this.actionState = active ? 'guard' : 'none';
+    this.onPlayerAction?.('guard', active);
   }
 
   public triggerHorn() {
-    if (this.inVehicle && this.activeVehicle) {
+    if (this.inVehicle && this.activeVehicle && this.vehicleSeatRole === 'driver') {
       gameAudio.playHorn(this.activeVehicle.type);
     }
   }
@@ -713,7 +846,127 @@ export class PlayerController {
   }
 
   public triggerEnterExitVehicle() {
+    if (!this.health.isActive) return;
     this.toggleVehicleEnterExit();
+  }
+
+  public triggerSelectVehicleSeat(seatIndex: number) {
+    if (!this.health.isActive) return;
+    if (this.inVehicle && this.activeVehicle) {
+      this.switchVehicleSeat(seatIndex);
+    } else if (this.closestVehicle) {
+      const maxDist = this.closestVehicle.type === 'boat' ? 8.5 : (this.closestVehicle.type === 'helicopter' ? 6.5 : 4.8);
+      if (this.closestDistance < maxDist) {
+        this.enterVehicleSeat(this.closestVehicle, seatIndex);
+      }
+    }
+  }
+
+  public triggerEnterPassengerOrSwitchSeat() {
+    if (!this.health.isActive) return;
+    if (this.inVehicle && this.activeVehicle) {
+      this.switchVehicleSeat();
+      return;
+    }
+    if (this.closestVehicle) {
+      const maxDist = this.closestVehicle.type === 'boat' ? 8.5 : (this.closestVehicle.type === 'helicopter' ? 6.5 : 4.8);
+      if (this.closestDistance < maxDist) {
+        const seats = getVehicleSeats(this.closestVehicle.type);
+        const passengerSeat = seats.find(
+          (s) => s.role === 'passenger' && (!this.canEnterVehicle || this.canEnterVehicle(this.closestVehicle!.id, s.seatIndex))
+        );
+        if (passengerSeat) {
+          this.enterVehicleSeat(this.closestVehicle, passengerSeat.seatIndex);
+        }
+      }
+    }
+  }
+
+  public applyLocalDamage(amount: number): void {
+    const res = this.health.applyDamage(amount, Date.now());
+    this.stats.health = res.health;
+    this.stats.maxHealth = this.health.maxHealth;
+    this.stats.isActive = this.health.isActive;
+    if (res.becameInactive) {
+      this.handleBecameInactive();
+    }
+  }
+
+  public requestRespawn(): void {
+    if (this.health.isActive) return;
+    if (this.simulationMode === 'ONLINE') {
+      if (this.respawnRequestPending) return;
+      this.respawnRequestPending = true;
+      this.onRequestRespawn?.();
+    } else {
+      this.respawnLocalPlayer(14, 3.25, 60, Math.PI);
+    }
+  }
+
+  public respawnLocalPlayer(x = 14, y = 3.25, z = 60, yaw = Math.PI): void {
+    this.respawnRequestPending = false;
+    this.health.respawn();
+    this.clearAttachmentsLocal();
+    this.reconcilePendingOffset.set(0, 0, 0);
+    const groundY = this.sampleGroundHeight(x, z);
+    const safeY = Math.max(groundY, y);
+    this.playerPosition.set(x, safeY, z);
+    this.playerHeading = yaw;
+    this.currentSpeed = 0;
+    this.playerVelocity.set(0, 0, 0);
+    this.actionState = 'none';
+    this.actionStrikeTimer = 0;
+    this.isGuarding = false;
+    this.resetCharacterPose();
+    this.characterGroup.position.copy(this.playerPosition);
+    this.characterGroup.rotation.y = this.playerHeading;
+    this.stats.health = this.health.currentHealth;
+    this.stats.maxHealth = this.health.maxHealth;
+    this.stats.isActive = true;
+    this.snapCameraBehindTarget();
+  }
+
+  private handleBecameInactive(): void {
+    this.clearVirtualInputs();
+    this.currentSpeed = 0;
+    this.playerVelocity.set(0, 0, 0);
+    this.actionState = 'none';
+    this.actionStrikeTimer = 0;
+    this.isGuarding = false;
+    if (this.inVehicle) {
+      this.exitVehicle(this.simulationMode === 'ONLINE');
+    }
+    if (this.activeInteractable) {
+      this.exitInteractable(this.simulationMode === 'ONLINE');
+    }
+    this.stats.isActive = false;
+    this.stats.health = 0;
+    gameAudio.stopVehicleEngine();
+    this.exitPointerLock();
+  }
+
+  private clearAttachmentsLocal(): void {
+    if (this.inVehicle && this.activeVehicle) {
+      if (this.simulationMode === 'OFFLINE' && this.vehicleSeatIndex >= 0) {
+        this.setOfflineVehicleSeat?.(this.activeVehicle.id, this.vehicleSeatIndex, false);
+      }
+      this.inVehicle = false;
+      this.activeVehicle = null;
+      this.vehicleSeatIndex = -1;
+      this.vehicleSeatRole = 'none';
+      this.stats.inVehicle = false;
+      this.stats.vehicleType = 'none';
+      this.stats.vehicleName = '';
+      this.stats.vehicleSeatIndex = -1;
+      this.stats.vehicleSeatRole = 'none';
+    }
+    if (this.activeInteractable) {
+      if (this.simulationMode === 'OFFLINE') {
+        this.releaseOfflineInteractable?.(this.activeInteractable.objectId);
+      }
+      this.activeInteractable = null;
+      this.stats.activeInteractable = null;
+    }
   }
 
   public cycleCameraMode() {
@@ -782,14 +1035,29 @@ export class PlayerController {
       this.keys[e.code] = true;
       if (wasDown) return;
 
+      if (!this.health.isActive) return;
+
       // Enter / Exit Vehicle (F or Enter)
       if (e.code === 'KeyF' || e.code === 'Enter') {
         this.toggleVehicleEnterExit();
       }
 
-      // Interact with nearby Door (E)
+      // Enter Passenger Seat or Switch Vehicle Seat (G)
+      if (e.code === 'KeyG') {
+        this.triggerEnterPassengerOrSwitchSeat();
+      }
+
+      // Unified Interact: Stand/Wake OR Door OR Bench/Chair/Bed (E)
       if (e.code === 'KeyE') {
-        this.interactWithNearbyDoor();
+        this.triggerUnifiedInteract();
+      }
+
+      // Stylized Non-Graphic Action Strike (J) & Guard Hold (K)
+      if (e.code === 'KeyJ') {
+        this.triggerActionStrike();
+      }
+      if (e.code === 'KeyK') {
+        this.setActionGuard(true);
       }
 
       // Cycle Camera Angle (V always, or C when not descending in helicopter)
@@ -803,7 +1071,7 @@ export class PlayerController {
       }
 
       // Car / Bike / Boat Horn (H)
-      if (e.code === 'KeyH' && this.inVehicle && this.activeVehicle) {
+      if (e.code === 'KeyH' && this.inVehicle && this.activeVehicle && this.vehicleSeatRole === 'driver') {
         gameAudio.playHorn(this.activeVehicle.type);
       }
 
@@ -812,20 +1080,30 @@ export class PlayerController {
         gameAudio.switchRadioStation('Next');
       }
 
-      // Jump (Space when on foot)
-      if (e.code === 'Space' && !this.inVehicle && !this.isJumping) {
-        this.isJumping = true;
-        this.playerVelocity.y = 7.5;
-        gameAudio.playJumpSound();
+      // Jump or Stand/Wake from Furniture (Space when on foot)
+      if (e.code === 'Space' && !this.inVehicle) {
+        if (this.activeInteractable) {
+          this.exitInteractable(true);
+        } else if (!this.isJumping) {
+          this.isJumping = true;
+          this.playerVelocity.y = 7.5;
+          gameAudio.playJumpSound();
+        }
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
       this.keys[e.code] = false;
+      if (e.code === 'KeyK') {
+        this.setActionGuard(false);
+      }
     };
 
     const clearAllKeys = () => {
       this.keys = {};
+      if (this.isGuarding) {
+        this.setActionGuard(false);
+      }
     };
 
     // PC Pointer Lock + Smooth Mouse Look + Drag Fallback + Scroll Zoom + Touch Look
@@ -1013,42 +1291,17 @@ export class PlayerController {
     this.cleanupInputs = null;
   }
 
-  // Enforce invisible coastal perimeter barrier (100m beyond all coastlines: City + Extended Eastern 100km Valley)
+  // Enforce invisible coastal perimeter barrier (100m beyond City, Eastern Valley, Sharu Island & Sapu Island)
   private enforceCoastalBarrier(pos: THREE.Vector3): boolean {
-    const inCity =
-      pos.x >= COAST_BARRIER_CITY.minX &&
-      pos.x <= COAST_BARRIER_CITY.maxX &&
-      pos.z >= COAST_BARRIER_CITY.minZ &&
-      pos.z <= COAST_BARRIER_CITY.maxZ;
-    const inEast =
-      pos.x >= COAST_BARRIER_EAST.minX &&
-      pos.x <= COAST_BARRIER_EAST.maxX &&
-      pos.z >= COAST_BARRIER_EAST.minZ &&
-      pos.z <= COAST_BARRIER_EAST.maxZ;
-
-    let hitBarrier = false;
-    if (!inCity && !inEast) {
-      hitBarrier = true;
-      const cx1 = Math.max(COAST_BARRIER_CITY.minX, Math.min(COAST_BARRIER_CITY.maxX, pos.x));
-      const cz1 = Math.max(COAST_BARRIER_CITY.minZ, Math.min(COAST_BARRIER_CITY.maxZ, pos.z));
-      const d1 = (pos.x - cx1) ** 2 + (pos.z - cz1) ** 2;
-
-      const cx2 = Math.max(COAST_BARRIER_EAST.minX, Math.min(COAST_BARRIER_EAST.maxX, pos.x));
-      const cz2 = Math.max(COAST_BARRIER_EAST.minZ, Math.min(COAST_BARRIER_EAST.maxZ, pos.z));
-      const d2 = (pos.x - cx2) ** 2 + (pos.z - cz2) ** 2;
-
-      if (d1 <= d2) {
-        pos.x = cx1;
-        pos.z = cz1;
-      } else {
-        pos.x = cx2;
-        pos.z = cz2;
-      }
+    const clamped = clampToCoastalBarrier(pos.x, pos.z);
+    if (clamped.hitBoundary) {
+      pos.x = clamped.x;
+      pos.z = clamped.z;
     }
 
     const coastOutDist = getDistanceOutsideCoast(pos.x, pos.z);
     this.stats.nearWorldBoundary = coastOutDist >= 94;
-    return hitBarrier;
+    return clamped.hitBoundary;
   }
 
   private activeDoors: InteractiveDoor[] = [];
@@ -1056,30 +1309,55 @@ export class PlayerController {
   private reconcilePendingOffset = new THREE.Vector3();
 
   public update(delta: number, vehicles: DriveableVehicle[], doors: InteractiveDoor[] = []) {
-    // Smoothly bleed any pending minor server reconciliation offset across frames (zero single-frame pops)
-    if (this.reconcilePendingOffset.lengthSq() > 0.0001) {
+    // Tick stylized action timers
+    if (this.actionCooldownTimer > 0) {
+      this.actionCooldownTimer = Math.max(0, this.actionCooldownTimer - delta);
+    }
+    if (this.actionStrikeTimer > 0) {
+      this.actionStrikeTimer = Math.max(0, this.actionStrikeTimer - delta);
+      if (this.actionStrikeTimer <= 0 && !this.isGuarding) {
+        this.actionState = 'none';
+      }
+    }
+
+    // Keep player health & role telemetry synchronized to HUD stats
+    this.stats.health = this.health.currentHealth;
+    this.stats.maxHealth = this.health.maxHealth;
+    this.stats.isActive = this.health.isActive;
+    this.stats.actionState = this.actionStrikeTimer > 0 ? 'strike' : this.isGuarding ? 'guard' : 'none';
+    this.stats.isGuardActive = this.isGuarding;
+    this.stats.vehicleSeatIndex = this.vehicleSeatIndex;
+    this.stats.vehicleSeatRole = this.vehicleSeatRole;
+    this.stats.activeInteractable = this.activeInteractable;
+
+    // Inactive player (0 HP): freeze movement/driving/actions until manual RESPAWN
+    if (!this.health.isActive) {
+      gameAudio.stopVehicleEngine();
+      this.stats.nearDoorPrompt = null;
+      this.stats.nearVehiclePrompt = null;
+      this.stats.nearbyVehicleSeatUI = null;
+      this.stats.nearInteractable = null;
+      this.updatePlayerCMSPose(delta);
+      this.animateDoors(delta, doors);
+      this.updateZoneName();
+      this.updateCamera(delta);
+      return;
+    }
+
+    // Smoothly bleed any pending minor server reconciliation offset ONLY when on-foot & free
+    if (!this.inVehicle && !this.activeInteractable && this.reconcilePendingOffset.lengthSq() > 0.0001) {
       const factor = 1 - Math.exp(-12 * Math.min(0.1, delta));
       const stepX = this.reconcilePendingOffset.x * factor;
-      const stepY = this.reconcilePendingOffset.y * factor;
       const stepZ = this.reconcilePendingOffset.z * factor;
       this.reconcilePendingOffset.x -= stepX;
-      this.reconcilePendingOffset.y -= stepY;
       this.reconcilePendingOffset.z -= stepZ;
-      if (this.inVehicle && this.activeVehicle) {
-        this.activeVehicle.position.x += stepX;
-        this.activeVehicle.position.z += stepZ;
-        if (this.activeVehicle.type === 'helicopter') {
-          this.activeVehicle.position.y += stepY;
-        }
-        this.activeVehicle.group.position.copy(this.activeVehicle.position);
-        this.playerPosition.copy(this.activeVehicle.position);
-      } else {
-        this.playerPosition.x += stepX;
-        this.playerPosition.z += stepZ;
-      }
+      this.playerPosition.x += stepX;
+      this.playerPosition.z += stepZ;
       if (this.reconcilePendingOffset.lengthSq() < 0.0004) {
         this.reconcilePendingOffset.set(0, 0, 0);
       }
+    } else if (this.inVehicle || this.activeInteractable) {
+      this.reconcilePendingOffset.set(0, 0, 0);
     }
 
     const joyMag = Math.hypot(this.virtualJoyX, this.virtualJoyY);
@@ -1087,28 +1365,46 @@ export class PlayerController {
       this.keys['ShiftLeft'] ||
       this.keys['ShiftRight'] ||
       this.virtualSprint ||
-      (!this.inVehicle && joyMag > 0.9)
+      (!this.inVehicle && !this.activeInteractable && joyMag > 0.9)
     );
     this.activeDoors = doors;
 
     if (this.inVehicle && this.activeVehicle) {
-      this.updateVehicleDriving(delta);
+      if (this.vehicleSeatRole === 'driver') {
+        this.updateVehicleDriving(delta);
+      } else {
+        // Passenger strictly attaches to vehicle's synchronized transform — NEVER simulates vehicle physics!
+        this.updateVehiclePassenger(delta);
+      }
       this.stats.nearDoorPrompt = null;
       this.stats.nearVehiclePrompt = null;
+      this.stats.nearInteractable = null;
+      this.stats.nearbyVehicleSeatUI = this.buildNearbyVehicleSeatUI
+        ? this.buildNearbyVehicleSeatUI(this.activeVehicle, this.vehicleSeatIndex)
+        : null;
+    } else if (this.activeInteractable) {
+      // Seated on bench/chair/sofa or resting on bed: lock walking, keep smooth pose & camera orbit
+      gameAudio.stopVehicleEngine();
+      this.updateWorldInteractablePose(delta);
+      this.stats.nearDoorPrompt = null;
+      this.stats.nearVehiclePrompt = null;
+      this.stats.nearbyVehicleSeatUI = null;
+      this.stats.nearInteractable = null;
     } else {
       // Strictly silence vehicle engine audio whenever the player is NOT driving
       gameAudio.stopVehicleEngine();
-      // Smooth keyboard camera orbit on foot with Q/E (when not interacting with a door)
+      // Smooth keyboard camera orbit on foot with Q/E (when not interacting with a door/furniture)
       if (this.keys['KeyQ']) {
         this.camYaw += delta * 2.1;
         this.manualLookTimer = 1.2;
       }
-      if (this.keys['KeyE'] && !this.nearestDoor) {
+      if (this.keys['KeyE'] && !this.nearestDoor && !this.nearestInteractable) {
         this.camYaw -= delta * 2.1;
         this.manualLookTimer = 1.2;
       }
       this.updateOnFootMovement(delta, vehicles);
       this.checkDoorProximity(doors);
+      this.checkNearbyInteractable();
     }
 
     // Drive active player character (Classic OR Uploaded 3D Avatar) via the single Unified CMS
@@ -1122,6 +1418,145 @@ export class PlayerController {
 
     // Update Third-Person GTA Camera with dynamic FOV and trauma shake
     this.updateCamera(delta);
+  }
+
+  private updateVehiclePassenger(_delta: number) {
+    const v = this.activeVehicle;
+    if (!v) return;
+    gameAudio.stopVehicleEngine();
+
+    const seatDef = getVehicleSeatDef(v.type, this.vehicleSeatIndex);
+    v.group.updateMatrixWorld(false);
+
+    if (seatDef) {
+      this.scratchSeatOffset.set(seatDef.localX, seatDef.localY, seatDef.localZ);
+      this.scratchSeatOffset.applyQuaternion(v.group.quaternion);
+      this.playerPosition.copy(v.group.position).add(this.scratchSeatOffset);
+      this.characterGroup.visible = !seatDef.hideBodyInCabin;
+    } else {
+      this.playerPosition.copy(v.position);
+      this.characterGroup.visible = v.type === 'bike' || v.type === 'atv' || v.type === 'boat';
+    }
+
+    this.playerHeading = v.heading;
+    this.characterGroup.position.copy(this.playerPosition);
+    this.characterGroup.quaternion.copy(v.group.quaternion);
+    this.currentSpeed = Math.abs(v.speed);
+    this.stats.speedKmh = Math.round(Math.abs(v.speed) * 3.6);
+    this.stats.gear = v.type === 'helicopter' ? 'FLY' : 'PAX';
+    this.stats.rpm = Math.round(1200 + Math.abs(v.speed) * 85);
+    this.stats.rotorRpm = Math.round(v.rotorRpm ?? 0);
+    this.stats.isDrifting = false;
+    this.stats.driftLabel = '';
+  }
+
+  private updateWorldInteractablePose(_delta: number) {
+    if (!this.activeInteractable) return;
+    const slot = this.getInteractableSlot?.(
+      this.activeInteractable.objectId,
+      this.activeInteractable.slotIndex
+    );
+    this.characterGroup.visible = true;
+    this.currentSpeed = 0;
+    this.playerVelocity.set(0, 0, 0);
+    this.stats.speedKmh = 0;
+    if (slot) {
+      this.playerPosition.set(slot.x, slot.y, slot.z);
+      this.playerHeading = slot.yaw;
+      this.characterGroup.position.copy(this.playerPosition);
+      this.characterGroup.rotation.set(0, slot.yaw, 0);
+    }
+  }
+
+  private checkNearbyInteractable() {
+    if (!this.findNearestInteractable || this.isCurrentlySwimming) {
+      this.nearestInteractable = null;
+      this.stats.nearInteractable = null;
+      return;
+    }
+    const found = this.findNearestInteractable(this.playerPosition);
+    this.nearestInteractable = found;
+    this.stats.nearInteractable = found ? found.ui : null;
+  }
+
+  private triggerUnifiedInteract() {
+    if (this.activeInteractable) {
+      this.exitInteractable(true);
+      return;
+    }
+    if (this.inVehicle) return;
+
+    const doorDist = this.nearestDoor ? this.playerPosition.distanceTo(this.nearestDoor.position) : Infinity;
+    const itemDist = this.nearestInteractable ? this.nearestInteractable.distance : Infinity;
+
+    if (this.nearestDoor && doorDist <= itemDist) {
+      this.interactWithNearbyDoor();
+    } else if (this.nearestInteractable && !this.nearestInteractable.ui.isFull) {
+      this.requestEnterInteractable(this.nearestInteractable.def);
+    } else if (this.nearestDoor) {
+      this.interactWithNearbyDoor();
+    }
+  }
+
+  private requestEnterInteractable(def: WorldInteractableDef) {
+    if (this.simulationMode === 'ONLINE') {
+      this.onWorldInteractAction?.('enter', def.id);
+      return;
+    }
+    const slotIdx = this.occupyOfflineInteractable?.(def.id) ?? 0;
+    if (slotIdx < 0) return;
+    this.applyInteractableEnter(def, slotIdx);
+  }
+
+  private applyInteractableEnter(def: WorldInteractableDef, slotIndex: number) {
+    const slot = def.slots[slotIndex] ?? def.slots[0];
+    if (!slot) return;
+    this.isGuarding = false;
+    this.actionState = 'none';
+    this.activeInteractable = {
+      objectId: def.id,
+      slotIndex,
+      kind: def.kind,
+      name: def.name,
+    };
+    this.playerPosition.set(slot.x, slot.y, slot.z);
+    this.playerHeading = slot.yaw;
+    this.currentSpeed = 0;
+    this.playerVelocity.set(0, 0, 0);
+    this.characterGroup.position.copy(this.playerPosition);
+    this.characterGroup.rotation.set(0, slot.yaw, 0);
+    this.stats.activeInteractable = this.activeInteractable;
+  }
+
+  public exitInteractable(notifyNetwork = true) {
+    if (!this.activeInteractable) return;
+    const prev = this.activeInteractable;
+    const slot = this.getInteractableSlot?.(prev.objectId, prev.slotIndex);
+    if (this.simulationMode === 'OFFLINE') {
+      this.releaseOfflineInteractable?.(prev.objectId);
+    } else if (notifyNetwork) {
+      this.onWorldInteractAction?.('exit', prev.objectId, prev.slotIndex);
+    }
+    this.activeInteractable = null;
+    this.stats.activeInteractable = null;
+    if (slot) {
+      const safeY = Math.max(this.sampleGroundHeight(slot.exitX, slot.exitZ), slot.exitY);
+      this.playerPosition.set(slot.exitX, safeY, slot.exitZ);
+      this.characterGroup.position.copy(this.playerPosition);
+    }
+    this.resetCharacterPose();
+  }
+
+  public applyWorldInteractResult(res: WorldInteractResultMessage) {
+    if (!res.accepted) return;
+    if (res.action === 'exit' || !res.objectId || res.slotIndex < 0) {
+      this.exitInteractable(false);
+      return;
+    }
+    const def = this.getInteractableDef?.(res.objectId);
+    if (def) {
+      this.applyInteractableEnter(def, res.slotIndex);
+    }
   }
 
   // --- Door Proximity Check & Prompt ---
@@ -2634,93 +3069,218 @@ export class PlayerController {
   // --- Toggle Enter/Exit Vehicle ---
   private toggleVehicleEnterExit() {
     if (this.inVehicle) {
-      // Exit Vehicle
       if (this.activeVehicle) {
-        if (this.activeVehicle.type === 'helicopter') {
-          // Safety check: can only disembark if landed or hovering close to ground (< 3.0m)
+        if (this.activeVehicle.type === 'helicopter' && this.vehicleSeatRole === 'driver') {
           const groundY = this.sampleGroundHeight(this.activeVehicle.position.x, this.activeVehicle.position.z);
           if (this.activeVehicle.position.y - groundY > 3.0) {
-            return; // In flight, cannot safely disembark!
+            return; // In flight, cannot safely disembark as pilot!
           }
-          const sideOffset = 2.4;
-          const cosH = Math.cos(this.activeVehicle.heading);
-          const sinH = Math.sin(this.activeVehicle.heading);
-          const exitX = this.activeVehicle.position.x - cosH * sideOffset;
-          const exitZ = this.activeVehicle.position.z + sinH * sideOffset;
-          const exitGroundY = this.sampleGroundHeight(exitX, exitZ);
-          this.playerPosition.set(exitX, exitGroundY, exitZ);
-        } else if (this.activeVehicle.type === 'boat') {
-          const sideOffset = 3.6;
-          const cosH = Math.cos(this.activeVehicle.heading);
-          const sinH = Math.sin(this.activeVehicle.heading);
-          const exitX = this.activeVehicle.position.x - cosH * sideOffset;
-          const exitZ = this.activeVehicle.position.z + sinH * sideOffset;
-          const groundY = this.sampleGroundHeight(exitX, exitZ);
-          const waveY = getWaveHeight(exitX, exitZ, performance.now() * 0.001);
-          const exitY = Math.max(groundY, waveY + 0.4);
-          this.playerPosition.set(exitX, exitY, exitZ);
-        } else {
-          const sideOffset = this.activeVehicle.type === 'bike' ? 1.4 : (this.activeVehicle.type === 'atv' ? 1.65 : 2.5);
-          const cosH = Math.cos(this.activeVehicle.heading);
-          const sinH = Math.sin(this.activeVehicle.heading);
-          this.playerPosition.set(
-            this.activeVehicle.position.x - cosH * sideOffset,
-            this.activeVehicle.position.y,
-            this.activeVehicle.position.z + sinH * sideOffset
-          );
         }
-        this.activeVehicle.slipAngle = 0;
-        this.activeVehicle.spinAngle = 0;
-        this.activeVehicle.driftSlip = 0;
-        if (this.activeVehicle.bodyGroup) {
-          this.activeVehicle.bodyGroup.rotation.y = 0;
-        }
-        this.activeVehicle.group.rotation.y = this.activeVehicle.heading;
-        this.characterGroup.position.copy(this.playerPosition);
-      }
-      const exitedVehicleId = this.activeVehicle?.id ?? '';
-      this.activeSpinMode = 'none';
-      this.driftDirection = 0;
-      this.driftDuration = 0;
-      this.driftChainCount = 0;
-      this.driftChainTimer = 0;
-      this.spinCompletedCount = 0;
-      this.driftCalloutText = '';
-      this.driftCalloutTimer = 0;
-      this.wasBoostActive = false;
-      this.resetCharacterPose();
-      this.inVehicle = false;
-      this.activeVehicle = null;
-      this.stats.inVehicle = false;
-      this.stats.vehicleType = 'none';
-      this.stats.vehicleName = '';
-      this.stats.isDrifting = false;
-      this.stats.driftLabel = '';
-      // Immediately cut vehicle engine & tire skid sound the instant player exits the vehicle
-      gameAudio.stopVehicleEngine();
-      gameAudio.playDoorSlam();
-      if (exitedVehicleId) {
-        this.onVehicleStateChange?.('exit', exitedVehicleId);
+        this.exitVehicle(true);
       }
     } else {
-      // Try to enter closest vehicle (within 8.5m for boat, 6.5m for helicopter, 4.5m for car/bike)
+      // Try to enter closest vehicle (within 8.5m for boat, 6.5m for helicopter, 4.8m for car/bike)
       const maxDist = (this.closestVehicle && this.closestVehicle.type === 'boat')
         ? 8.5
-        : (this.closestVehicle && this.closestVehicle.type === 'helicopter' ? 6.5 : 4.5);
+        : (this.closestVehicle && this.closestVehicle.type === 'helicopter' ? 6.5 : 4.8);
       if (this.closestVehicle && this.closestDistance < maxDist) {
-        if (this.canEnterVehicle && !this.canEnterVehicle(this.closestVehicle.id)) {
-          return;
+        // Prefer driver seat (0) if free, otherwise first free passenger seat
+        const seats = getVehicleSeats(this.closestVehicle.type);
+        let preferredSeat = -1;
+        for (let i = 0; i < seats.length; i++) {
+          if (!this.canEnterVehicle || this.canEnterVehicle(this.closestVehicle.id, seats[i].seatIndex)) {
+            preferredSeat = seats[i].seatIndex;
+            break;
+          }
         }
-        this.inVehicle = true;
-        this.activeVehicle = this.closestVehicle;
-        this.stats.inVehicle = true;
-        this.stats.vehicleType = this.closestVehicle.type;
-        this.stats.vehicleName = this.closestVehicle.name;
-        this.stats.nearVehiclePrompt = null;
-        this.manualLookTimer = 0;
-        gameAudio.playDoorSlam();
-        this.onVehicleStateChange?.('enter', this.closestVehicle.id);
+        if (preferredSeat < 0) return;
+        this.enterVehicleSeat(this.closestVehicle, preferredSeat);
       }
+    }
+  }
+
+  public enterVehicleSeat(vehicle: DriveableVehicle, seatIndex: number) {
+    if (!this.health.isActive) return;
+    if (this.activeInteractable) {
+      this.exitInteractable(true);
+    }
+    if (this.canEnterVehicle && !this.canEnterVehicle(vehicle.id, seatIndex)) {
+      return;
+    }
+
+    if (this.simulationMode === 'ONLINE') {
+      const now = performance.now();
+      if (now - this.pendingSeatRequestAtMs < 180) return;
+      this.pendingSeatRequestAtMs = now;
+      this.onVehicleSeatAction?.('enter', vehicle.id, seatIndex);
+      return;
+    }
+
+    const seatDef = getVehicleSeatDef(vehicle.type, seatIndex);
+    const resolvedIdx = seatDef ? seatDef.seatIndex : 0;
+    const resolvedRole: 'driver' | 'passenger' = seatDef?.role ?? 'driver';
+    this.setOfflineVehicleSeat?.(vehicle.id, resolvedIdx, true);
+    this.applyLocalVehicleMount(vehicle, resolvedIdx, resolvedRole);
+    this.onVehicleStateChange?.('enter', vehicle.id);
+  }
+
+  public switchVehicleSeat(targetSeatIndex?: number) {
+    if (!this.inVehicle || !this.activeVehicle) return;
+    const v = this.activeVehicle;
+    const seats = getVehicleSeats(v.type);
+    let nextIdx = targetSeatIndex;
+
+    if (nextIdx === undefined) {
+      for (let step = 1; step < seats.length; step++) {
+        const cand = seats[(this.vehicleSeatIndex + step) % seats.length];
+        if (!this.canEnterVehicle || this.canEnterVehicle(v.id, cand.seatIndex)) {
+          nextIdx = cand.seatIndex;
+          break;
+        }
+      }
+    }
+    if (nextIdx === undefined || nextIdx === this.vehicleSeatIndex) return;
+
+    if (this.simulationMode === 'ONLINE') {
+      this.onVehicleSeatAction?.('switch', v.id, nextIdx);
+      return;
+    }
+
+    const seatDef = getVehicleSeatDef(v.type, nextIdx);
+    if (!seatDef) return;
+    this.setOfflineVehicleSeat?.(v.id, this.vehicleSeatIndex, false);
+    this.setOfflineVehicleSeat?.(v.id, seatDef.seatIndex, true);
+    this.vehicleSeatIndex = seatDef.seatIndex;
+    this.vehicleSeatRole = seatDef.role;
+    this.stats.vehicleSeatIndex = seatDef.seatIndex;
+    this.stats.vehicleSeatRole = seatDef.role;
+    if (seatDef.role === 'passenger') {
+      gameAudio.stopVehicleEngine();
+    }
+  }
+
+  public exitVehicle(notifyNetwork = true) {
+    if (!this.inVehicle || !this.activeVehicle) return;
+    const v = this.activeVehicle;
+    const seatDef = getVehicleSeatDef(v.type, this.vehicleSeatIndex);
+    const exitSide = seatDef && seatDef.exitLocalX < 0 ? -1 : 1;
+
+    if (v.type === 'helicopter' && v.position.y > this.sampleGroundHeight(v.position.x, v.position.z) + 2.5) {
+      const gY = this.sampleGroundHeight(v.position.x + 2.8 * exitSide, v.position.z);
+      this.playerPosition.set(v.position.x + 2.8 * exitSide, gY + 0.1, v.position.z);
+      if (this.vehicleSeatRole === 'driver') {
+        v.speed = 0;
+      }
+    } else if (v.type === 'boat') {
+      const sideOffset = 3.2 * exitSide;
+      const cosH = Math.cos(v.heading);
+      const sinH = Math.sin(v.heading);
+      const exitX = v.position.x + cosH * sideOffset;
+      const exitZ = v.position.z - sinH * sideOffset;
+      const groundY = this.sampleGroundHeight(exitX, exitZ);
+      const waveY = getWaveHeight(exitX, exitZ, performance.now() * 0.001);
+      const exitY = Math.max(groundY, waveY + 0.4);
+      this.playerPosition.set(exitX, exitY, exitZ);
+    } else {
+      const sideOffset = (v.type === 'bike' ? 1.4 : (v.type === 'atv' ? 1.65 : 2.5)) * exitSide;
+      const cosH = Math.cos(v.heading);
+      const sinH = Math.sin(v.heading);
+      const exitX = v.position.x + cosH * sideOffset;
+      const exitZ = v.position.z - sinH * sideOffset;
+      this.playerPosition.set(exitX, Math.max(this.sampleGroundHeight(exitX, exitZ), v.position.y), exitZ);
+    }
+
+    if (this.vehicleSeatRole === 'driver') {
+      v.slipAngle = 0;
+      v.spinAngle = 0;
+      v.driftSlip = 0;
+      if (v.bodyGroup) {
+        v.bodyGroup.rotation.y = 0;
+      }
+      v.group.rotation.y = v.heading;
+    }
+    this.characterGroup.position.copy(this.playerPosition);
+    this.characterGroup.rotation.set(0, v.heading, 0);
+
+    const exitedVehicleId = v.id;
+    const prevSeatIndex = this.vehicleSeatIndex;
+    if (this.simulationMode === 'OFFLINE' && prevSeatIndex >= 0) {
+      this.setOfflineVehicleSeat?.(exitedVehicleId, prevSeatIndex, false);
+    }
+
+    this.activeSpinMode = 'none';
+    this.driftDirection = 0;
+    this.driftDuration = 0;
+    this.driftChainCount = 0;
+    this.driftChainTimer = 0;
+    this.spinCompletedCount = 0;
+    this.driftCalloutText = '';
+    this.driftCalloutTimer = 0;
+    this.wasBoostActive = false;
+    this.resetCharacterPose();
+    this.inVehicle = false;
+    this.activeVehicle = null;
+    this.vehicleSeatIndex = -1;
+    this.vehicleSeatRole = 'none';
+    this.stats.inVehicle = false;
+    this.stats.vehicleType = 'none';
+    this.stats.vehicleName = '';
+    this.stats.vehicleSeatIndex = -1;
+    this.stats.vehicleSeatRole = 'none';
+    this.stats.isDrifting = false;
+    this.stats.driftLabel = '';
+    gameAudio.stopVehicleEngine();
+    gameAudio.playDoorSlam();
+
+    if (notifyNetwork) {
+      if (this.simulationMode === 'ONLINE') {
+        this.onVehicleSeatAction?.('exit', exitedVehicleId, prevSeatIndex);
+      } else {
+        this.onVehicleStateChange?.('exit', exitedVehicleId);
+      }
+    }
+  }
+
+  private applyLocalVehicleMount(vehicle: DriveableVehicle, seatIndex: number, seatRole: 'driver' | 'passenger') {
+    this.isGuarding = false;
+    this.actionState = 'none';
+    this.inVehicle = true;
+    this.activeVehicle = vehicle;
+    this.vehicleSeatIndex = seatIndex;
+    this.vehicleSeatRole = seatRole;
+    this.stats.inVehicle = true;
+    this.stats.vehicleType = vehicle.type;
+    this.stats.vehicleName = vehicle.name;
+    this.stats.vehicleSeatIndex = seatIndex;
+    this.stats.vehicleSeatRole = seatRole;
+    this.stats.nearVehiclePrompt = null;
+    this.manualLookTimer = 0;
+    this.reconcilePendingOffset.set(0, 0, 0);
+    gameAudio.playDoorSlam();
+  }
+
+  public applySeatResult(res: VehicleSeatResultMessage, vehicles: DriveableVehicle[]) {
+    this.pendingSeatRequestAtMs = 0;
+    if (!res.accepted) return;
+    if (res.action === 'exit' || !res.vehicleId || res.seatIndex < 0) {
+      if (this.inVehicle) {
+        this.exitVehicle(false);
+      }
+      return;
+    }
+    const target = vehicles.find((v) => v.id === res.vehicleId);
+    if (!target) return;
+    const role: 'driver' | 'passenger' = res.seatRole === 'driver' ? 'driver' : 'passenger';
+    if (this.inVehicle && this.activeVehicle?.id === target.id) {
+      this.vehicleSeatIndex = res.seatIndex;
+      this.vehicleSeatRole = role;
+      this.stats.vehicleSeatIndex = res.seatIndex;
+      this.stats.vehicleSeatRole = role;
+      if (role === 'passenger') {
+        gameAudio.stopVehicleEngine();
+      }
+    } else {
+      this.applyLocalVehicleMount(target, res.seatIndex, role);
     }
   }
 
@@ -2753,8 +3313,21 @@ export class PlayerController {
     if (nearest) {
       const maxDist = nearest.type === 'boat' ? 8.5 : (nearest.type === 'helicopter' ? 6.5 : 4.8);
       if (minDist < maxDist) {
-        if (this.canEnterVehicle && !this.canEnterVehicle(nearest.id)) {
-          this.stats.nearVehiclePrompt = `OCCUPIED · ${nearest.name.toUpperCase()}`;
+        const seatUI = this.buildNearbyVehicleSeatUI
+          ? this.buildNearbyVehicleSeatUI(nearest, -1)
+          : null;
+        this.stats.nearbyVehicleSeatUI = seatUI;
+
+        if (seatUI?.isFull) {
+          this.stats.nearVehiclePrompt = `VEHICLE FULL · ${nearest.name.toUpperCase()}`;
+          return;
+        }
+        if (seatUI && !seatUI.hasFreeDriverSeat && seatUI.hasFreePassengerSeat) {
+          this.stats.nearVehiclePrompt = `[F / G] RIDE AS PASSENGER · ${nearest.name.toUpperCase()}`;
+          return;
+        }
+        if (!seatUI && this.canEnterVehicle && !this.canEnterVehicle(nearest.id)) {
+          this.stats.nearVehiclePrompt = `VEHICLE FULL · ${nearest.name.toUpperCase()}`;
           return;
         }
         const verb = nearest.type === 'helicopter' ? 'FLY' : (nearest.type === 'boat' ? 'PILOT' : (nearest.type === 'bike' || nearest.type === 'atv' ? 'RIDE' : 'DRIVE'));
@@ -2763,6 +3336,7 @@ export class PlayerController {
       }
     }
     this.stats.nearVehiclePrompt = null;
+    this.stats.nearbyVehicleSeatUI = null;
   }
 
   // --- Multi-Surface & Staircase Terrain Height Sampling ---
@@ -2928,7 +3502,63 @@ export class PlayerController {
 
     if (getDistanceOutsideCoast(x, z) > 0) {
       this.stats.onRaceTrack = false;
+      if (Math.hypot(x - (SHARU_ISLAND.x + SHARU_ISLAND.radius + 14), z - SHARU_ISLAND.z) < 42) {
+        this.stats.zoneName = 'Sharu\'s Mega-Ship Harbor & Marina';
+        return;
+      }
+      if (Math.hypot(x - (SAPU_ISLAND.x + SAPU_ISLAND.radius + 12), z - SAPU_ISLAND.z) < 34) {
+        this.stats.zoneName = 'Sapu\'s Coastal Yacht Pier';
+        return;
+      }
       this.stats.zoneName = 'Endless Pacific Ocean';
+      return;
+    }
+
+    // Sharu's Sovereign Empire Island (World's #1 Richest — $480B)
+    if (Math.hypot(x - SHARU_ISLAND.x, z - SHARU_ISLAND.z) <= SHARU_ISLAND.radius + 4) {
+      this.stats.onRaceTrack = false;
+      if (x >= -293 && x <= -255 && z >= -137 && z <= -103) {
+        if (y >= 8.5) {
+          this.stats.zoneName = 'Sharu\'s Gold Palace - Royal Sky Balcony';
+        } else if (z <= -127) {
+          this.stats.zoneName = 'Sharu\'s Gold Palace - $480B Gold Treasury';
+        } else if (z >= -113) {
+          this.stats.zoneName = 'Sharu\'s Gold Palace - Imperial Suite & Banquet';
+        } else {
+          this.stats.zoneName = 'Sharu\'s Gold Palace - Sovereign Grand Hall';
+        }
+      } else if (x >= -260 && x <= -224 && z >= -162 && z <= -146) {
+        this.stats.zoneName = 'Sharu\'s $480B Hypercar Mega-Garage';
+      } else if (x >= -297 && x <= -279 && z >= -97 && z <= -79) {
+        this.stats.zoneName = 'Sharu\'s Sovereign Helipad';
+      } else if (x >= -206) {
+        this.stats.zoneName = 'Sharu\'s Mega-Ship Harbor';
+      } else {
+        this.stats.zoneName = 'Sharu\'s Sovereign Island ($480B)';
+      }
+      return;
+    }
+
+    // Sapu's Royal Estate Island (Billionaire Mogul — $95B)
+    if (Math.hypot(x - SAPU_ISLAND.x, z - SAPU_ISLAND.z) <= SAPU_ISLAND.radius + 4) {
+      this.stats.onRaceTrack = false;
+      if (x >= -270 && x <= -242 && z >= 112 && z <= 138) {
+        if (y >= 7.8) {
+          this.stats.zoneName = 'Sapu\'s Royal Palace - Ocean Balcony';
+        } else if (z <= 119.5) {
+          this.stats.zoneName = 'Sapu\'s Royal Palace - $95B Vault';
+        } else if (z >= 130.5) {
+          this.stats.zoneName = 'Sapu\'s Royal Palace - Banquet & Suite';
+        } else {
+          this.stats.zoneName = 'Sapu\'s Royal Palace - Grand Sapphire Hall';
+        }
+      } else if (x >= -247 && x <= -221 && z >= 94 && z <= 107) {
+        this.stats.zoneName = 'Sapu\'s Luxury Motors Garage';
+      } else if (x >= -207) {
+        this.stats.zoneName = 'Sapu\'s Coastal Yacht Pier';
+      } else {
+        this.stats.zoneName = 'Sapu\'s Royal Island ($95B)';
+      }
       return;
     }
 
@@ -3049,6 +3679,7 @@ export class PlayerController {
     if (this.keys['KeyC'] || this.keys['KeyQ']) flags |= InputFlag.DIVE;
     if (this.keys['KeyE']) flags |= InputFlag.INTERACT_DOOR;
     if (this.keys['KeyF']) flags |= InputFlag.TOGGLE_VEHICLE;
+    if (this.isGuarding) flags |= InputFlag.GUARD;
 
     // Camera-relative heading angle matching shared physicsStep convention
     const yaw = this.inVehicle && this.activeVehicle ? this.activeVehicle.heading : this.camYaw + Math.PI;
@@ -3059,9 +3690,11 @@ export class PlayerController {
    * Aligns local player position cleanly to the authoritative server spawn slot on room join.
    */
   public syncInitialSpawn(x: number, y: number, z: number, yaw: number) {
-    if (this.inVehicle) {
-      this.toggleVehicleEnterExit();
-    }
+    this.clearAttachmentsLocal();
+    this.health.reset();
+    this.stats.health = this.health.currentHealth;
+    this.stats.maxHealth = this.health.maxHealth;
+    this.stats.isActive = true;
     this.reconcilePendingOffset.set(0, 0, 0);
     const groundY = this.sampleGroundHeight(x, z);
     const safeY = Math.max(groundY, y);
@@ -3075,33 +3708,86 @@ export class PlayerController {
   }
 
   /**
-   * Smoothly blends minor corrections via exponential error-offset decay across frames
-   * (zero single-frame pops) while snapping cleanly on large authoritative discrepancies.
+   * Applies authoritative server health, active state, vehicle seat, and furniture state
+   * for the local player in ONLINE mode.
+   */
+  public syncAuthoritativePlayerState(
+    sync: {
+      health: number;
+      maxHealth: number;
+      healthVersion: number;
+      isActive: boolean;
+      inVehicleId: string;
+      seatIndex: number;
+      seatRole: string;
+      interactObjectId: string;
+      interactSlot: number;
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+    },
+    vehicles: DriveableVehicle[]
+  ) {
+    const hRes = this.health.applyAuthoritativeState(
+      sync.health,
+      sync.maxHealth,
+      sync.isActive,
+      sync.healthVersion,
+      Date.now()
+    );
+    this.stats.health = this.health.currentHealth;
+    this.stats.maxHealth = this.health.maxHealth;
+    this.stats.isActive = this.health.isActive;
+
+    if (hRes.becameInactive) {
+      this.handleBecameInactive();
+      return;
+    }
+    if (hRes.becameActive) {
+      this.respawnLocalPlayer(sync.x, sync.y, sync.z, sync.yaw);
+      return;
+    }
+
+    // Reconcile server-confirmed vehicle attachment
+    if (sync.inVehicleId && sync.seatIndex >= 0) {
+      const target = vehicles.find((v) => v.id === sync.inVehicleId);
+      const role: 'driver' | 'passenger' = sync.seatRole === 'driver' ? 'driver' : 'passenger';
+      if (target && (!this.inVehicle || this.activeVehicle?.id !== target.id || this.vehicleSeatIndex !== sync.seatIndex || this.vehicleSeatRole !== role)) {
+        this.applyLocalVehicleMount(target, sync.seatIndex, role);
+      }
+    } else if (!sync.inVehicleId && this.inVehicle && performance.now() - this.pendingSeatRequestAtMs > 400) {
+      this.exitVehicle(false);
+    }
+
+    // Reconcile server-confirmed bench/chair/bed attachment
+    if (sync.interactObjectId && sync.interactSlot >= 0) {
+      if (!this.activeInteractable || this.activeInteractable.objectId !== sync.interactObjectId || this.activeInteractable.slotIndex !== sync.interactSlot) {
+        const def = this.getInteractableDef?.(sync.interactObjectId);
+        if (def) this.applyInteractableEnter(def, sync.interactSlot);
+      }
+    } else if (!sync.interactObjectId && this.activeInteractable) {
+      this.exitInteractable(false);
+    }
+  }
+
+  /**
+   * Smoothly blends minor on-foot server reconciliation corrections.
+   * Deliberately skips vehicles and interactables because local drivers own their vehicle
+   * simulation via validated VEHICLE_SNAPSHOTs and passengers inherit synchronized vehicle transforms.
    */
   public applyServerReconciliation(
     x: number,
     y: number,
     z: number,
     dx: number,
-    dy: number,
+    _dy: number,
     dz: number,
     yaw: number,
     snap: boolean
   ) {
-    if (this.inVehicle && this.activeVehicle) {
-      if (snap) {
-        this.reconcilePendingOffset.set(0, 0, 0);
-        this.activeVehicle.position.set(x, y, z);
-        this.activeVehicle.heading = yaw;
-        this.activeVehicle.group.position.copy(this.activeVehicle.position);
-        this.playerPosition.copy(this.activeVehicle.position);
-      } else {
-        this.reconcilePendingOffset.set(
-          THREE.MathUtils.clamp(dx * 0.45, -4, 4),
-          this.activeVehicle.type === 'helicopter' ? THREE.MathUtils.clamp(dy * 0.45, -4, 4) : 0,
-          THREE.MathUtils.clamp(dz * 0.45, -4, 4)
-        );
-      }
+    if (this.inVehicle || this.activeInteractable || !this.health.isActive) {
+      this.reconcilePendingOffset.set(0, 0, 0);
       return;
     }
 

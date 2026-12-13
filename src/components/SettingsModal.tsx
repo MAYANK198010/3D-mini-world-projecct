@@ -16,6 +16,8 @@ interface SettingsModalProps {
   onChangeControlMode: (mode: ControlMode) => void;
   isMuted: boolean;
   onToggleMute: () => void;
+  showDiagnostics?: boolean;
+  onToggleDiagnostics?: () => void;
 }
 
 const QUALITY_OPTIONS: Array<{ id: GraphicsQuality; label: string; desc: string }> = [
@@ -43,6 +45,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeControlMode,
   isMuted,
   onToggleMute,
+  showDiagnostics = false,
+  onToggleDiagnostics,
 }) => {
   if (!isOpen) return null;
 
@@ -188,6 +192,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </span>
               <span className="font-mono text-[11px]">{settings.showPerfOverlay ? 'ON' : 'OFF'}</span>
             </button>
+
+            {onToggleDiagnostics && (
+              <button
+                type="button"
+                onClick={onToggleDiagnostics}
+                className={`sm:col-span-2 flex items-center justify-between px-3.5 py-2.5 rounded-xl border cursor-pointer transition-colors ${
+                  showDiagnostics
+                    ? 'bg-slate-900 border-sky-500/60 text-white'
+                    : 'bg-slate-900/60 border-slate-800 text-slate-400'
+                }`}
+              >
+                <span className="font-bold flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Dev Multiplayer Diagnostics [F9]</span>
+                </span>
+                <span className="font-mono text-[11px]">{showDiagnostics ? 'ON' : 'OFF'}</span>
+              </button>
+            )}
           </div>
 
           {/* Controls & Audio */}
