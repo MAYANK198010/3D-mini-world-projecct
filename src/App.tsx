@@ -279,12 +279,14 @@ export default function App() {
       const mp = mpClientRef.current;
       if (!mp || !mp.isConnected()) return;
 
-      if (gta.gameMode === 'playing') {
+      if (
+        gta.gameMode === 'playing' &&
+        !gta.player.inVehicle &&
+        !gta.player.activeInteractable &&
+        gta.player.health.isActive
+      ) {
         const input = gta.player.getNetworkInputState();
-        const pos =
-          gta.player.inVehicle && gta.player.activeVehicle
-            ? gta.player.activeVehicle.position
-            : gta.player.playerPosition;
+        const pos = gta.player.playerPosition;
         mp.recordLocalInput(input.moveX, input.moveZ, input.yaw, input.flags, pos.x, pos.y, pos.z);
       }
       mp.tickNetwork(dt);

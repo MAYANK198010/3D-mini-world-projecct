@@ -523,3 +523,470 @@ test('Colyseus Multi-Client E2E: Multi-Seat Vehicles, Snapshot Validation, Drive
   assert.ok(Array.isArray(interactResA));
   assert.ok(Array.isArray(resultsA) && Array.isArray(resultsB));
 });
+
+test('VehicleNetworkManager: Epoch seq rollover, identical-patch stability, out-of-range reset, rotor axis & chassis tilt publishing', () => {
+  const car = createMockVehicle('veh_m5_safehouse', 'car', 10, 3, 50);
+  const helo = createMockVehicle('veh_helo_safehouse', 'helicopter', 20, 3, 70);
+  helo.mainRotor = new THREE.Group();
+  helo.tailRotor = new THREE.Group();
+
+  const net = new VehicleNetworkManager();
+  net.registerVehicles([car, helo]);
+  net.setSimulationMode('ONLINE');
+  net.setLocalSessionId('viewer_1');
+  net.setInterpolationDelayMs(120);
+
+  // 1. Driver A sends high seq (25) at epoch 2
+  net.ingestServerVehicles(
+    [
+      {
+        id: 'veh_m5_safehouse',
+        name: 'BMW M5',
+        type: 'car',
+        driverSessionId: 'driver_A',
+        ownerEpoch: 2,
+        seq: 25,
+        serverTick: 200,
+        seatsCsv: '0:driver_A',
+        x: 10,
+        y: 3,
+        z: 50,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        qw: 1,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw: 0,
+        angVelY: 0,
+        speed: 4,
+        steer: 0,
+        rotorRpm: 0,
+        animState: 'drive',
+        receivedAtMs: 2000,
+      },
+    ],
+    'viewer_1',
+    null,
+    'none'
+  );
+
+  const staleBeforeRepeat = net.staleSnapshots;
+  // Re-ingesting identical (epoch=2, seq=25, tick=200) on unrelated room patch must NOT bump staleSnapshots
+  net.ingestServerVehicles(
+    [
+      {
+        id: 'veh_m5_safehouse',
+        name: 'BMW M5',
+        type: 'car',
+        driverSessionId: 'driver_A',
+        ownerEpoch: 2,
+        seq: 25,
+        serverTick: 200,
+        seatsCsv: '0:driver_A',
+        x: 10,
+        y: 3,
+        z: 50,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        qw: 1,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw: 0,
+        angVelY: 0,
+        speed: 4,
+        steer: 0,
+        rotorRpm: 0,
+        animState: 'drive',
+        receivedAtMs: 2020,
+      },
+    ],
+    'viewer_1',
+    null,
+    'none'
+  );
+  assert.equal(net.staleSnapshots, staleBeforeRepeat, 'Identical patch re-ingestion must not increment staleSnapshots');
+
+  // 2. Driver switch to epoch 4 where Driver B starts at seq = 1 -> must be accepted immediately
+  net.ingestServerVehicles(
+    [
+      {
+        id: 'veh_m5_safehouse',
+        name: 'BMW M5',
+        type: 'car',
+        driverSessionId: 'driver_B',
+        ownerEpoch: 4,
+        seq: 1,
+        serverTick: 210,
+        seatsCsv: '0:driver_B',
+        x: 14,
+        y: 3,
+        z: 54,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        qw: 1,
+        vx: 4,
+        vy: 0,
+        vz: 4,
+        yaw: 0.4,
+        angVelY: 0,
+        speed: 6,
+        steer: 0.1,
+        rotorRpm: 0,
+        animState: 'drive',
+        receivedAtMs: 2333,
+      },
+    ],
+    'viewer_1',
+    null,
+    'none'
+  );
+  assert.equal(net.staleSnapshots, staleBeforeRepeat, 'Epoch rollover seq=1 must not be treated as stale');
+
+  // 3. Helicopter tail rotor spins on rotation.z (matching local helicopter animation)
+  net.ingestServerVehicles(
+    [
+      {
+        id: 'veh_helo_safehouse',
+        name: 'Helo',
+        type: 'helicopter',
+        driverSessionId: 'pilot_A',
+        ownerEpoch: 2,
+        seq: 1,
+        serverTick: 215,
+        seatsCsv: '0:pilot_A',
+        x: 20,
+        y: 12,
+        z: 70,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        qw: 1,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw: 0,
+        angVelY: 0,
+        speed: 0,
+        steer: 0,
+        rotorRpm: 450,
+        animState: 'flying',
+        receivedAtMs: 2500,
+      },
+    ],
+    'viewer_1',
+    null,
+    'none'
+  );
+  net.updateRemoteVehicles(1 / 60, 2650, null, 'none');
+  assert.ok(helo.mainRotor!.rotation.y > 0.1, 'Helicopter mainRotor should rotate on Y axis');
+  assert.ok(helo.tailRotor!.rotation.z > 0.5, 'Helicopter tailRotor should rotate on Z axis');
+  assert.equal(helo.tailRotor!.rotation.x, 0, 'Helicopter tailRotor must NOT rotate on X axis');
+
+  // 4. Vehicle leaving interest range resets buffer so re-entry >18m snaps cleanly
+  net.ingestServerVehicles(
+    [
+      {
+        id: 'veh_helo_safehouse',
+        name: 'Helo',
+        type: 'helicopter',
+        driverSessionId: 'pilot_A',
+        ownerEpoch: 2,
+        seq: 2,
+        serverTick: 218,
+        seatsCsv: '0:pilot_A',
+        x: 20,
+        y: 12,
+        z: 70,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        qw: 1,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw: 0,
+        angVelY: 0,
+        speed: 0,
+        steer: 0,
+        rotorRpm: 450,
+        animState: 'flying',
+        receivedAtMs: 2700,
+      },
+    ],
+    'viewer_1',
+    null,
+    'none'
+  );
+  // car was omitted in the non-empty snapshot batch above -> car record was reset; re-entering at +60m snaps cleanly
+  net.ingestServerVehicles(
+    [
+      {
+        id: 'veh_m5_safehouse',
+        name: 'BMW M5',
+        type: 'car',
+        driverSessionId: 'driver_B',
+        ownerEpoch: 4,
+        seq: 2,
+        serverTick: 220,
+        seatsCsv: '0:driver_B',
+        x: 80,
+        y: 3,
+        z: 120,
+        qx: 0,
+        qy: 0,
+        qz: 0,
+        qw: 1,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        yaw: 0,
+        angVelY: 0,
+        speed: 0,
+        steer: 0,
+        rotorRpm: 0,
+        animState: 'idle',
+        receivedAtMs: 2800,
+      },
+    ],
+    'viewer_1',
+    null,
+    'none'
+  );
+  assert.equal(car.position.x, 80, 'Vehicle re-entering interest range >18m away should snap cleanly');
+
+  // 5. Driver publisher includes bodyGroup tilt in quaternion and flushes stop-to-zero once
+  net.applySeatConfirmation('veh_helo_safehouse', 0, 'driver', 3, 'viewer_1');
+  helo.group.rotation.set(0, 0, 0);
+  helo.bodyGroup.rotation.set(0.25, 0, 0);
+  helo.speed = 5;
+  helo.rotorRpm = 450;
+  const sent: Array<{ seq: number; qx: number; speed: number }> = [];
+  net.tickDriverPublisher(0.1, helo, 'driver', (msg) => {
+    sent.push({ seq: msg.seq, qx: msg.qx, speed: msg.speed });
+  });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].seq, 1, 'Late seat confirmation or new epoch should start at seq 1');
+  assert.ok(Math.abs(sent[0].qx) > 0.08, 'Published quaternion must include chassis bodyGroup pitch/roll');
+
+  // Decelerate to 0 without moving -> stop-to-zero bypasses dirty suppression once idle interval (0.25s) elapses
+  helo.speed = 0;
+  helo.rotorRpm = 0;
+  net.tickDriverPublisher(0.1, helo, 'driver', (msg) => {
+    sent.push({ seq: msg.seq, qx: msg.qx, speed: msg.speed });
+  });
+  net.tickDriverPublisher(0.1, helo, 'driver', (msg) => {
+    sent.push({ seq: msg.seq, qx: msg.qx, speed: msg.speed });
+  });
+  net.tickDriverPublisher(0.1, helo, 'driver', (msg) => {
+    sent.push({ seq: msg.seq, qx: msg.qx, speed: msg.speed });
+  });
+  assert.equal(sent.length, 2, 'Stop-to-zero transition must flush one speed=0 snapshot');
+  assert.equal(sent[1].speed, 0);
+});
+
+test('Colyseus E2E: Driver switch seq reset, >1.1s pause isolation, lag-spike recovery & helicopter climb 310m', async (t) => {
+  const server: StartedVGrandServer = await startVGrandServer({
+    port: 0,
+    host: '127.0.0.1',
+    nodeEnv: 'test',
+    enableDevVite: false,
+  });
+
+  t.after(async () => {
+    await server.close();
+  });
+
+  const baseWs = `ws://127.0.0.1:${server.port}`;
+  const clientA = new Client(baseWs);
+  const clientB = new Client(baseWs);
+
+  const roomA = await clientA.create<OpenWorldStateInstance>('open_world', {
+    name: 'PilotA',
+    skin: 'luffy',
+    roomName: 'Helo Sync QA',
+    isPrivate: false,
+    maxPlayers: 4,
+    protocolVersion: PROTOCOL_VERSION,
+    worldVersion: WORLD_VERSION,
+    clientToken: 'tok_helo_a',
+  });
+
+  const roomB = await clientB.joinById<OpenWorldStateInstance>(roomA.roomId, {
+    name: 'PilotB',
+    skin: 'soldier',
+    protocolVersion: PROTOCOL_VERSION,
+    worldVersion: WORLD_VERSION,
+    clientToken: 'tok_helo_b',
+  });
+
+  await wait(250);
+
+  // 1. PilotA enters spawn-adjacent BMW M5 (veh_m5_safehouse) and verifies seq=0 stays 0 before first snapshot
+  roomA.send(MSG.VEHICLE_SEAT_ACTION, { action: 'enter', vehicleId: 'veh_m5_safehouse', seatIndex: 0 });
+  await wait(220);
+
+  const m5 = roomB.state.vehicles.get('veh_m5_safehouse');
+  assert.ok(m5, 'veh_m5_safehouse should exist');
+  assert.equal(m5!.driverSessionId, roomA.sessionId);
+  assert.equal(m5!.seq, 0, 'Server must keep seq=0 before first driver snapshot');
+  const epochM5 = m5!.ownerEpoch;
+  const startX = m5!.x;
+  const startY = m5!.y;
+  const startZ = m5!.z;
+
+  // 2. Drive smoothly +10m with body tilt, then pause >1.15s while sending stray INPUT_BATCH
+  const tiltQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 0.14);
+  roomA.send(MSG.VEHICLE_SNAPSHOT, {
+    vehicleId: 'veh_m5_safehouse',
+    ownerEpoch: epochM5,
+    seq: 1,
+    clientTimeMs: Date.now(),
+    x: startX - 6,
+    y: startY,
+    z: startZ + 8,
+    qx: tiltQuat.x,
+    qy: tiltQuat.y,
+    qz: tiltQuat.z,
+    qw: tiltQuat.w,
+    vx: -8,
+    vy: 0,
+    vz: 10,
+    yaw: 0.35,
+    angVelY: 0,
+    speed: 12.8,
+    steer: 0.1,
+    rotorRpm: 0,
+  });
+
+  await wait(600);
+  roomA.send(MSG.INPUT_BATCH, {
+    inputs: [{ seq: 99, dtMs: 33, moveX: 0, moveZ: 1, yaw: 1.5, flags: 0, x: startX, y: startY, z: startZ }],
+  });
+  await wait(600);
+
+  const m5AfterPause = roomB.state.vehicles.get('veh_m5_safehouse');
+  assert.ok(
+    Math.abs((m5AfterPause?.x ?? 0) - (startX - 6)) < 0.25 &&
+    Math.abs((m5AfterPause?.z ?? 0) - (startZ + 8)) < 0.25,
+    `Paused snapshot vehicle must hold exact synced position, got (${m5AfterPause?.x}, ${m5AfterPause?.z})`
+  );
+  assert.ok(
+    Math.abs((m5AfterPause?.qx ?? 0) - tiltQuat.x) < 0.03,
+    'Paused snapshot vehicle must preserve suspension/pitch quaternion without legacy stepEntityPhysics overwrite'
+  );
+
+  // 3. Lag-spike recovery jump +100m (dtSec ~ 1.25s * 132 m/s = 165m allowed) & drive up beside veh_helo_safehouse (-6, 72)
+  roomA.send(MSG.VEHICLE_SNAPSHOT, {
+    vehicleId: 'veh_m5_safehouse',
+    ownerEpoch: epochM5,
+    seq: 2,
+    clientTimeMs: Date.now(),
+    x: -6,
+    y: 3.55,
+    z: 69,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    qw: 1,
+    vx: 0,
+    vy: 0,
+    vz: 15,
+    yaw: 0,
+    angVelY: 0,
+    speed: 15,
+    steer: 0,
+    rotorRpm: 0,
+  });
+  await wait(220);
+
+  const m5AtHelo = roomB.state.vehicles.get('veh_m5_safehouse');
+  assert.ok(Math.abs((m5AtHelo?.z ?? 0) - 69) < 0.5, 'Lag-spike recovery snapshot should be accepted');
+
+  // Exit M5 beside veh_helo_safehouse, board veh_helo_safehouse and climb to 305m
+  roomA.send(MSG.VEHICLE_SEAT_ACTION, { action: 'exit', vehicleId: 'veh_m5_safehouse' });
+  await wait(180);
+  roomA.send(MSG.VEHICLE_SEAT_ACTION, { action: 'enter', vehicleId: 'veh_helo_safehouse', seatIndex: 0 });
+  await wait(220);
+
+  const helo0 = roomB.state.vehicles.get('veh_helo_safehouse');
+  assert.equal(helo0?.driverSessionId, roomA.sessionId, 'PilotA should board veh_helo_safehouse');
+  const epochHelo = helo0!.ownerEpoch;
+  const heloSpawnY = helo0!.y;
+  // Wait 1.2s without sending any snapshot or INPUT_BATCH -> helicopter must keep exact spawn height
+  await wait(1200);
+  assert.ok(
+    Math.abs((roomB.state.vehicles.get('veh_helo_safehouse')?.y ?? 0) - heloSpawnY) < 0.25,
+    'Idle helicopter waiting before first snapshot must keep exact parked elevation'
+  );
+
+  // Climb past previous 260m ceiling to 305m in realistic vertical steps
+  const climbHeights = [85, 165, 245, 305];
+  for (let i = 0; i < climbHeights.length; i++) {
+    if (i > 0) await wait(1400);
+    roomA.send(MSG.VEHICLE_SNAPSHOT, {
+      vehicleId: 'veh_helo_safehouse',
+      ownerEpoch: epochHelo,
+      seq: i + 1,
+      clientTimeMs: Date.now(),
+      x: helo0!.x + (i + 1) * 8,
+      y: climbHeights[i],
+      z: helo0!.z + (i + 1) * 8,
+      qx: tiltQuat.x,
+      qy: tiltQuat.y,
+      qz: tiltQuat.z,
+      qw: tiltQuat.w,
+      vx: 6,
+      vy: 45,
+      vz: 6,
+      yaw: 0,
+      angVelY: 0,
+      speed: 10,
+      steer: 0,
+      rotorRpm: 450,
+    });
+  }
+  await wait(220);
+
+  const heloHigh = roomB.state.vehicles.get('veh_helo_safehouse');
+  assert.ok(Math.abs((heloHigh?.y ?? 0) - 305) < 0.5, `Helicopter climb to 305m should be accepted, got ${heloHigh?.y}`);
+
+  // 4. PilotB near Safehouse spawn enters veh_bike_safehouse -> starts at seq=0 and immediately accepts seq=1
+  roomB.send(MSG.VEHICLE_SEAT_ACTION, { action: 'enter', vehicleId: 'veh_bike_safehouse', seatIndex: 0 });
+  await wait(220);
+  const bikeB = roomB.state.vehicles.get('veh_bike_safehouse');
+  assert.equal(bikeB?.driverSessionId, roomB.sessionId);
+  assert.equal(bikeB?.seq, 0);
+
+  roomB.send(MSG.VEHICLE_SNAPSHOT, {
+    vehicleId: 'veh_bike_safehouse',
+    ownerEpoch: bikeB!.ownerEpoch,
+    seq: 1,
+    clientTimeMs: Date.now(),
+    x: bikeB!.x + 2,
+    y: bikeB!.y,
+    z: bikeB!.z,
+    qx: 0,
+    qy: 0,
+    qz: 0,
+    qw: 1,
+    vx: 10,
+    vy: 0,
+    vz: 0,
+    yaw: 0,
+    angVelY: 0,
+    speed: 10,
+    steer: 0,
+    rotorRpm: 0,
+  });
+  await wait(200);
+  assert.equal(roomB.state.vehicles.get('veh_bike_safehouse')?.seq, 1);
+
+  await roomA.leave(true);
+  await roomB.leave(true);
+});
+

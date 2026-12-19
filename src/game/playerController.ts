@@ -107,6 +107,7 @@ export class PlayerController {
   private isGuarding: boolean = false;
   private respawnRequestPending: boolean = false;
   private pendingSeatRequestAtMs: number = 0;
+  private pendingSeatGuard: { expectedInVehicle: boolean; untilMs: number } | null = null;
   private readonly scratchSeatOffset = new THREE.Vector3();
   private chestGroup: THREE.Group;
   private headGroup: THREE.Group;
@@ -1416,8 +1417,30 @@ export class PlayerController {
     // Update Zone Name & Speed
     this.updateZoneName();
 
-    // Update Third-Person GTA Camera with dynamic FOV and trauma shake
-    this.updateCamera(delta);
+    // Update Third-Person GTA Camera (online passengers update camera at render FPS after remote interpolation)
+    if (!this.isOnlinePassenger()) {
+      this.updateCamera(delta);
+    }
+  }
+
+  public isOnlinePassenger(): boolean {
+    return (
+      this.simulationMode === 'ONLINE' &&
+      this.inVehicle &&
+      this.vehicleSeatRole === 'passenger' &&
+      this.activeVehicle !== null
+    );
+  }
+
+  /**
+   * Synchronizes seated online passenger position, avatar pose, and camera immediately
+   * after render-rate remote vehicle interpolation so passengers never lag behind at 30 Hz.
+   */
+  public syncPassengerAfterRemoteUpdate(renderDeltaSec: number): void {
+    if (!this.isOnlinePassenger() || !this.health.isActive) return;
+    this.updateVehiclePassenger(renderDeltaSec);
+    this.updatePlayerCMSPose(renderDeltaSec);
+    this.updateCamera(renderDeltaSec);
   }
 
   private updateVehiclePassenger(_delta: number) {
@@ -3112,6 +3135,7 @@ export class PlayerController {
       const now = performance.now();
       if (now - this.pendingSeatRequestAtMs < 180) return;
       this.pendingSeatRequestAtMs = now;
+      this.pendingSeatGuard = { expectedInVehicle: true, untilMs: now + 1200 };
       this.onVehicleSeatAction?.('enter', vehicle.id, seatIndex);
       return;
     }
@@ -3194,10 +3218,14 @@ export class PlayerController {
       v.slipAngle = 0;
       v.spinAngle = 0;
       v.driftSlip = 0;
+      v.suspensionPitch = 0;
+      v.suspensionRoll = 0;
+      v.pitchAngle = 0;
+      v.rollAngle = 0;
       if (v.bodyGroup) {
-        v.bodyGroup.rotation.y = 0;
+        v.bodyGroup.rotation.set(0, 0, 0);
       }
-      v.group.rotation.y = v.heading;
+      v.group.rotation.set(0, v.heading, 0);
     }
     this.characterGroup.position.copy(this.playerPosition);
     this.characterGroup.rotation.set(0, v.heading, 0);
@@ -3234,6 +3262,7 @@ export class PlayerController {
 
     if (notifyNetwork) {
       if (this.simulationMode === 'ONLINE') {
+        this.pendingSeatGuard = { expectedInVehicle: false, untilMs: performance.now() + 1200 };
         this.onVehicleSeatAction?.('exit', exitedVehicleId, prevSeatIndex);
       } else {
         this.onVehicleStateChange?.('exit', exitedVehicleId);
@@ -3256,11 +3285,19 @@ export class PlayerController {
     this.stats.nearVehiclePrompt = null;
     this.manualLookTimer = 0;
     this.reconcilePendingOffset.set(0, 0, 0);
+    vehicle.suspensionPitch = 0;
+    vehicle.suspensionRoll = 0;
+    vehicle.pitchAngle = 0;
+    vehicle.rollAngle = 0;
+    if (vehicle.bodyGroup) {
+      vehicle.bodyGroup.rotation.set(0, 0, 0);
+    }
     gameAudio.playDoorSlam();
   }
 
   public applySeatResult(res: VehicleSeatResultMessage, vehicles: DriveableVehicle[]) {
     this.pendingSeatRequestAtMs = 0;
+    this.pendingSeatGuard = null;
     if (!res.accepted) return;
     if (res.action === 'exit' || !res.vehicleId || res.seatIndex < 0) {
       if (this.inVehicle) {
@@ -3749,15 +3786,24 @@ export class PlayerController {
       return;
     }
 
-    // Reconcile server-confirmed vehicle attachment
+    // Reconcile server-confirmed vehicle attachment while respecting in-flight seat requests
+    const nowMs = performance.now();
+    if (this.pendingSeatGuard && nowMs >= this.pendingSeatGuard.untilMs) {
+      this.pendingSeatGuard = null;
+    }
+
     if (sync.inVehicleId && sync.seatIndex >= 0) {
-      const target = vehicles.find((v) => v.id === sync.inVehicleId);
-      const role: 'driver' | 'passenger' = sync.seatRole === 'driver' ? 'driver' : 'passenger';
-      if (target && (!this.inVehicle || this.activeVehicle?.id !== target.id || this.vehicleSeatIndex !== sync.seatIndex || this.vehicleSeatRole !== role)) {
-        this.applyLocalVehicleMount(target, sync.seatIndex, role);
+      if (!this.pendingSeatGuard || this.pendingSeatGuard.expectedInVehicle) {
+        const target = vehicles.find((v) => v.id === sync.inVehicleId);
+        const role: 'driver' | 'passenger' = sync.seatRole === 'driver' ? 'driver' : 'passenger';
+        if (target && (!this.inVehicle || this.activeVehicle?.id !== target.id || this.vehicleSeatIndex !== sync.seatIndex || this.vehicleSeatRole !== role)) {
+          this.applyLocalVehicleMount(target, sync.seatIndex, role);
+        }
       }
-    } else if (!sync.inVehicleId && this.inVehicle && performance.now() - this.pendingSeatRequestAtMs > 400) {
-      this.exitVehicle(false);
+    } else if (!sync.inVehicleId && this.inVehicle) {
+      if (!this.pendingSeatGuard || !this.pendingSeatGuard.expectedInVehicle) {
+        this.exitVehicle(false);
+      }
     }
 
     // Reconcile server-confirmed bench/chair/bed attachment

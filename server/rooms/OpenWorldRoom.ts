@@ -186,6 +186,9 @@ interface InternalVehicleRecord {
   ownerEpoch: number;
   lastSnapshotSeq: number;
   lastSnapshotAtMs: number;
+  driverAcquiredAtMs: number;
+  usesSnapshotSync: boolean;
+  hasPendingSnapshotWrite: boolean;
   seats: Map<number, string>; // seatIndex -> sessionId
   qx: number;
   qy: number;
@@ -401,6 +404,9 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
         ownerEpoch: 1,
         lastSnapshotSeq: 0,
         lastSnapshotAtMs: 0,
+        driverAcquiredAtMs: 0,
+        usesSnapshotSync: false,
+        hasPendingSnapshotWrite: false,
         seats: new Map(),
         qx: q.qx,
         qy: q.qy,
@@ -617,12 +623,8 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     if (!consented && rec.sim.vehicleId && rec.seatRole === 'driver') {
       const veh = this.vehicleRecords.get(rec.sim.vehicleId);
       if (veh && veh.driverSessionId === rec.sessionId) {
-        veh.driverSessionId = '';
-        veh.ownerEpoch++;
-        veh.lastSnapshotSeq = 0;
-        veh.schema.driverSessionId = '';
-        veh.schema.ownerEpoch = veh.ownerEpoch;
-        this.writeVehicleSchema(veh);
+        this.advanceVehicleEpoch(veh, '');
+        this.writeVehicleSchema(veh, true);
       }
     }
 
@@ -635,12 +637,8 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
         if (rec.sim.vehicleId && rec.seatIndex === 0) {
           const veh = this.vehicleRecords.get(rec.sim.vehicleId);
           if (veh && veh.driverSessionId === '' && veh.seats.get(0) === rec.sessionId) {
-            veh.driverSessionId = rec.sessionId;
-            veh.ownerEpoch++;
-            veh.lastSnapshotSeq = 0;
-            veh.schema.driverSessionId = rec.sessionId;
-            veh.schema.ownerEpoch = veh.ownerEpoch;
-            this.writeVehicleSchema(veh);
+            this.advanceVehicleEpoch(veh, rec.sessionId);
+            this.writeVehicleSchema(veh, true);
           }
         }
         client.view = new StateView();
@@ -819,20 +817,37 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       }
 
       const nowMs = Date.now();
-      const dtSec = veh.lastSnapshotAtMs > 0
-        ? Math.max(0.025, Math.min(0.65, (nowMs - veh.lastSnapshotAtMs) / 1000))
-        : 0.2;
+      const rawElapsedSec =
+        veh.lastSnapshotAtMs > 0
+          ? Math.max(0.025, (nowMs - veh.lastSnapshotAtMs) / 1000)
+          : veh.driverAcquiredAtMs > 0
+          ? Math.max(0.25, (nowMs - veh.driverAcquiredAtMs) / 1000)
+          : 0.5;
+      // Allow up to 3.5s elapsed window so transient WiFi/mobile stalls recover without envelope deadlock
+      const dtSec = Math.min(3.5, rawElapsedSec);
 
-      // Authoritative speed/displacement anti-cheat envelope check
+      // Authoritative speed/displacement anti-cheat envelope check (aligned with actual vehicle + boost speeds)
       const maxVehicleSpeed =
-        veh.type === 'car' ? 115 : veh.type === 'bike' ? 105 : veh.type === 'helicopter' ? 75 : 55;
+        veh.type === 'car'
+          ? 132
+          : veh.type === 'bike'
+          ? 120
+          : veh.type === 'helicopter'
+          ? 85
+          : veh.type === 'rover'
+          ? 80
+          : veh.type === 'atv'
+          ? 68
+          : 45;
       const dx = snap.x - veh.sim.x;
       const dy = snap.y - veh.sim.y;
       const dz = snap.z - veh.sim.z;
       const horizDist = Math.hypot(dx, dz);
-      const maxAllowedDist = maxVehicleSpeed * dtSec + 14.0;
-      if (horizDist > maxAllowedDist || Math.abs(dy) > 35 * dtSec + 12.0) {
+      const maxAllowedDist = maxVehicleSpeed * dtSec + 18.0;
+      if (horizDist > maxAllowedDist || Math.abs(dy) > 55 * dtSec + 16.0) {
         rec.violations++;
+        // Push authoritative correction immediately so out-of-sync driver resyncs cleanly instead of silent freeze
+        this.writeVehicleSchema(veh, true);
         return;
       }
 
@@ -840,7 +855,7 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       const clamped = clampToCoastalBarrier(snap.x, snap.z);
       veh.sim.x = clamped.x;
       veh.sim.z = clamped.z;
-      veh.sim.y = veh.type === 'helicopter' ? Math.max(-2, Math.min(260, snap.y)) : snap.y;
+      veh.sim.y = veh.type === 'helicopter' ? Math.max(-2, Math.min(325, snap.y)) : snap.y;
       veh.sim.vx = snap.vx;
       veh.sim.vy = snap.vy;
       veh.sim.vz = snap.vz;
@@ -856,6 +871,8 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       veh.animState = snap.animState ?? 'drive';
       veh.lastSnapshotSeq = snap.seq;
       veh.lastSnapshotAtMs = nowMs;
+      veh.usesSnapshotSync = true;
+      veh.hasPendingSnapshotWrite = true;
 
       // Keep every seated occupant (driver + all passengers) attached to vehicle transform on server
       this.syncVehicleOccupantPositions(veh);
@@ -1067,9 +1084,7 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       const prevWasDriver = rec.seatRole === 'driver';
       veh.seats.delete(rec.seatIndex);
       if (prevWasDriver && veh.driverSessionId === rec.sessionId) {
-        veh.driverSessionId = '';
-        veh.ownerEpoch++;
-        veh.lastSnapshotSeq = 0;
+        this.advanceVehicleEpoch(veh, '');
       }
 
       veh.seats.set(targetSeatIdx, rec.sessionId);
@@ -1078,10 +1093,7 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       rec.sim.poseMode = targetDef.role === 'driver' ? 'drive' : 'passenger';
 
       if (targetDef.role === 'driver') {
-        veh.driverSessionId = rec.sessionId;
-        veh.ownerEpoch++;
-        veh.lastSnapshotSeq = 0;
-        veh.lastSnapshotAtMs = 0;
+        this.advanceVehicleEpoch(veh, rec.sessionId);
       }
 
       this.syncVehicleOccupantPositions(veh);
@@ -1183,10 +1195,7 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
 
     best.seats.set(assignedSeat, rec.sessionId);
     if (seatDef.role === 'driver') {
-      best.driverSessionId = rec.sessionId;
-      best.ownerEpoch++;
-      best.lastSnapshotSeq = 0;
-      best.lastSnapshotAtMs = 0;
+      this.advanceVehicleEpoch(best, rec.sessionId);
     }
 
     rec.sim.vehicleId = best.id;
@@ -1265,9 +1274,7 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       }
 
       if (veh.driverSessionId === rec.sessionId) {
-        veh.driverSessionId = '';
-        veh.ownerEpoch++;
-        veh.lastSnapshotSeq = 0;
+        this.advanceVehicleEpoch(veh, '');
         veh.sim.speed *= 0.45;
         veh.sim.vx *= 0.45;
         veh.sim.vz *= 0.45;
@@ -1707,10 +1714,16 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
           rec.sim.poseMode = 'passenger';
           continue;
         }
-        // Driver fallback if no recent VEHICLE_SNAPSHOT within 500ms and legacy inputs exist
-        const hasRecentVehicleSnap = veh.lastSnapshotAtMs > 0 && nowMs - veh.lastSnapshotAtMs < 500;
-        if (hasRecentVehicleSnap) {
-          // Consume any pending seq acks without mutating vehicle physics
+        // Drivers use authoritative VEHICLE_SNAPSHOT sync. Never run legacy stepEntityPhysics
+        // on idle/snapshot drivers — only fallback if a legacy client actually streams INPUT_BATCH
+        // for >200ms without submitting any VEHICLE_SNAPSHOT.
+        const shouldUseLegacyFallback =
+          !veh.usesSnapshotSync &&
+          rec.pendingInputs.length > 0 &&
+          veh.driverAcquiredAtMs > 0 &&
+          nowMs - veh.driverAcquiredAtMs >= 200;
+        if (!shouldUseLegacyFallback) {
+          // Consume any stray input seq acks without mutating vehicle physics
           while (rec.pendingInputs.length > 0) {
             const cmd = rec.pendingInputs.shift()!;
             rec.lastProcessedSeq = cmd.seq;
@@ -1839,9 +1852,9 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
       this.syncNpcSchema(npc, 0);
     }
 
-    // 4. Explicit near (serverPatchHz, <=160m) vs far (4 Hz, 160m-320m) schema update scheduling
+    // 4. Explicit near (aligned with serverPatchHz via floor to eliminate 10Hz/12Hz beat-frequency aliasing) vs far (4 Hz)
     const farStrideTicks = Math.max(1, Math.round(SIM_TICK_HZ / FAR_ENTITY_SYNC_HZ));
-    const nearStrideTicks = Math.max(1, Math.round(SIM_TICK_HZ / this.serverConfig.serverPatchHz));
+    const nearStrideTicks = Math.max(1, Math.floor(SIM_TICK_HZ / this.serverConfig.serverPatchHz));
 
     for (const rec of this.playerRecords.values()) {
       const hasNearbyPeer = this.hasObserverWithin(
@@ -1862,12 +1875,17 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     }
 
     for (const veh of this.vehicleRecords.values()) {
-      const isActive = veh.driverSessionId !== '' || veh.seats.size > 0 || Math.abs(veh.sim.speed) >= 0.05;
+      const isActive =
+        veh.driverSessionId !== '' ||
+        veh.seats.size > 0 ||
+        Math.abs(veh.sim.speed) >= 0.05 ||
+        veh.hasPendingSnapshotWrite;
       if (!isActive) continue;
       const hasNearby = this.hasObserverWithin(veh.sim.x, veh.sim.z, INTEREST_NEAR_RADIUS_M);
       const stride = hasNearby ? nearStrideTicks : farStrideTicks;
       if (this.state.serverTick - veh.lastSchemaWriteTick >= stride) {
         veh.lastSchemaWriteTick = this.state.serverTick;
+        veh.hasPendingSnapshotWrite = false;
         this.writeVehicleSchema(veh);
       }
     }
@@ -1955,6 +1973,23 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     }
   }
 
+  /**
+   * Atomically advances a vehicle's ownership epoch and resets schema sequence cleanly to 0
+   * so the next driver's 1, 2, 3... snapshots are never dropped as stale on remote clients.
+   */
+  private advanceVehicleEpoch(veh: InternalVehicleRecord, nextDriverSessionId: string): void {
+    veh.driverSessionId = nextDriverSessionId;
+    veh.ownerEpoch++;
+    veh.lastSnapshotSeq = 0;
+    veh.lastSnapshotAtMs = 0;
+    veh.driverAcquiredAtMs = nextDriverSessionId ? Date.now() : 0;
+    veh.usesSnapshotSync = false;
+    veh.hasPendingSnapshotWrite = false;
+    veh.schema.seq = 0;
+    veh.schema.driverSessionId = nextDriverSessionId;
+    veh.schema.ownerEpoch = veh.ownerEpoch;
+  }
+
   private writeVehicleSchema(veh: InternalVehicleRecord, forceMeta = false): void {
     const s = veh.schema;
     const qx = quantizePos(veh.sim.x);
@@ -1991,7 +2026,13 @@ export class OpenWorldRoom extends Room<{ state: OpenWorldStateInstance }> {
     if (s.animState !== veh.animState) { s.animState = veh.animState; changed = true; }
 
     if (changed) {
-      s.seq = veh.lastSnapshotSeq > 0 ? veh.lastSnapshotSeq : s.seq + 1;
+      if (veh.lastSnapshotSeq > 0) {
+        s.seq = veh.lastSnapshotSeq;
+      } else if (veh.driverSessionId !== '') {
+        s.seq = 0;
+      } else {
+        s.seq = s.seq + 1;
+      }
       s.serverTick = this.state.serverTick;
     }
 

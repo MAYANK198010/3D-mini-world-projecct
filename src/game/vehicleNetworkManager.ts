@@ -14,6 +14,7 @@ import {
   quantizeQuat,
   quantizeVel,
   quantizeYaw,
+  SIM_TICK_HZ,
   STALE_EXTRAPOLATION_CUTOFF_MS,
   VEHICLE_SNAPSHOT_IDLE_HZ,
   VEHICLE_SNAPSHOT_SEND_HZ,
@@ -67,6 +68,8 @@ interface VehicleSyncRecord {
   initialized: boolean;
   lastSampleReceivedAtMs: number;
   lastHardSnapAtMs: number;
+  hasClockOffset: boolean;
+  clockOffsetMs: number;
   targetX: number;
   targetY: number;
   targetZ: number;
@@ -130,6 +133,8 @@ export class VehicleNetworkManager {
   private driverSeq = 0;
   private driverPublishAccumSec = 0;
   private lastPublishedVehicleId = '';
+  private driverSessionVehicleId = '';
+  private driverSessionEpoch = 0;
   private lastPubX = 0;
   private lastPubY = 0;
   private lastPubZ = 0;
@@ -205,6 +210,8 @@ export class VehicleNetworkManager {
     this.driverSeq = 0;
     this.driverPublishAccumSec = 0;
     this.lastPublishedVehicleId = '';
+    this.driverSessionVehicleId = '';
+    this.driverSessionEpoch = 0;
     this.hasPrevDriverSample = false;
     this.droppedSnapshots = 0;
     this.staleSnapshots = 0;
@@ -222,6 +229,8 @@ export class VehicleNetworkManager {
       rec.sampleHead = 0;
       rec.initialized = false;
       rec.lastSampleReceivedAtMs = 0;
+      rec.hasClockOffset = false;
+      rec.clockOffsetMs = 0;
     }
   }
 
@@ -230,6 +239,7 @@ export class VehicleNetworkManager {
       rec.sampleCount = 0;
       rec.sampleHead = 0;
       rec.initialized = false;
+      rec.hasClockOffset = false;
     }
   }
 
@@ -254,6 +264,8 @@ export class VehicleNetworkManager {
         initialized: false,
         lastSampleReceivedAtMs: 0,
         lastHardSnapAtMs: 0,
+        hasClockOffset: false,
+        clockOffsetMs: 0,
         targetX: 0,
         targetY: 0,
         targetZ: 0,
@@ -319,18 +331,35 @@ export class VehicleNetworkManager {
     if (seatIndex >= 0) {
       rec.seats.set(seatIndex, localSessionId);
       if (seatRole === 'driver') {
+        const sameDrivingEpoch =
+          this.driverSessionVehicleId === vehicleId &&
+          this.driverSessionEpoch === rec.ownerEpoch;
         rec.driverSessionId = localSessionId;
         rec.authority = 'LOCALLY_CONTROLLED';
-        this.driverSeq = 0;
-        this.hasPrevDriverSample = false;
+        if (!sameDrivingEpoch) {
+          this.driverSessionVehicleId = vehicleId;
+          this.driverSessionEpoch = rec.ownerEpoch;
+          this.driverSeq = 0;
+          this.lastPublishedVehicleId = '';
+          this.hasPrevDriverSample = false;
+        }
         rec.sampleCount = 0;
         rec.sampleHead = 0;
+        rec.hasClockOffset = false;
       } else {
+        if (this.driverSessionVehicleId === vehicleId) {
+          this.driverSessionVehicleId = '';
+          this.driverSessionEpoch = 0;
+        }
         rec.authority = rec.driverSessionId && rec.driverSessionId !== localSessionId
           ? 'REMOTELY_CONTROLLED'
           : 'UNOCCUPIED';
       }
     } else if (rec.driverSessionId === localSessionId) {
+      if (this.driverSessionVehicleId === vehicleId) {
+        this.driverSessionVehicleId = '';
+        this.driverSessionEpoch = 0;
+      }
       rec.driverSessionId = '';
       rec.authority = 'UNOCCUPIED';
     }
@@ -470,6 +499,8 @@ export class VehicleNetworkManager {
       if (epochChanged) {
         rec.ownerEpoch = snapEpoch;
         rec.lastAcceptedSeq = 0;
+        rec.lastAcceptedTick = 0;
+        rec.hasClockOffset = false;
       }
 
       rec.driverSessionId = snap.driverSessionId || '';
@@ -488,6 +519,7 @@ export class VehicleNetworkManager {
         if (err > 18 && rec.driverSessionId === localSessionId) {
           v.position.set(snap.x, snap.y, snap.z);
           v.group.position.copy(v.position);
+          this.hasPrevDriverSample = false;
           rec.lastHardSnapAtMs = snap.receivedAtMs;
         }
         continue;
@@ -495,12 +527,22 @@ export class VehicleNetworkManager {
 
       rec.authority = rec.driverSessionId !== '' ? 'REMOTELY_CONTROLLED' : 'UNOCCUPIED';
 
-      // Reject duplicate/out-of-order snapshot within the same ownership epoch
+      // Ignore identical unchanged patches without polluting staleSnapshots
+      if (
+        rec.initialized &&
+        !epochChanged &&
+        snapSeq === rec.lastAcceptedSeq &&
+        snapTick === rec.lastAcceptedTick
+      ) {
+        continue;
+      }
+
+      // Reject stale/out-of-order snapshot within the same ownership epoch
       const isNewer =
         !rec.initialized ||
         epochChanged ||
         snapSeq > rec.lastAcceptedSeq ||
-        snapTick > rec.lastAcceptedTick;
+        (snapSeq === rec.lastAcceptedSeq && snapTick > rec.lastAcceptedTick);
 
       if (!isNewer) {
         this.staleSnapshots++;
@@ -527,6 +569,32 @@ export class VehicleNetworkManager {
       rec.lastAcceptedSeq = snapSeq;
       rec.lastAcceptedTick = snapTick;
       rec.lastSampleReceivedAtMs = snap.receivedAtMs;
+
+      // Compute jitter-smoothed monotonic timeline using serverTick when available
+      let sampleTimeMs = snap.receivedAtMs;
+      if (snapTick > 0) {
+        const serverTimeMs = snapTick * (1000 / SIM_TICK_HZ);
+        const rawOffset = snap.receivedAtMs - serverTimeMs;
+        if (!rec.hasClockOffset) {
+          rec.hasClockOffset = true;
+          rec.clockOffsetMs = rawOffset;
+        } else {
+          // Track minimum RTT baseline quickly and drift upward gently
+          const alpha = rawOffset < rec.clockOffsetMs ? 0.35 : 0.08;
+          rec.clockOffsetMs += (rawOffset - rec.clockOffsetMs) * alpha;
+        }
+        sampleTimeMs = Math.max(
+          snap.receivedAtMs - 75,
+          Math.min(snap.receivedAtMs + 75, serverTimeMs + rec.clockOffsetMs)
+        );
+      }
+      if (rec.sampleCount > 0) {
+        const prevLatestIdx = (rec.sampleHead + rec.sampleCount - 1) % MAX_BUFFER_SAMPLES;
+        const prevLatestTime = rec.samples[prevLatestIdx].timestampMs;
+        if (sampleTimeMs <= prevLatestTime) {
+          sampleTimeMs = prevLatestTime + 1;
+        }
+      }
 
       // Push into fixed-capacity ring buffer with ZERO heap allocations
       const writeIdx =
@@ -570,7 +638,7 @@ export class VehicleNetworkManager {
       slot.speed = snap.speed;
       slot.steer = snap.steer;
       slot.rotorRpm = snap.rotorRpm;
-      slot.timestampMs = snap.receivedAtMs;
+      slot.timestampMs = sampleTimeMs;
       slot.seq = snapSeq;
 
       // Initial snap for vehicles far from their spawn (e.g., parked elsewhere before join)
@@ -582,9 +650,28 @@ export class VehicleNetworkManager {
         v.rotorRpm = slot.rotorRpm;
         v.group.position.copy(v.position);
         v.group.quaternion.set(slot.qx, slot.qy, slot.qz, slot.qw);
+        if (v.bodyGroup) {
+          v.bodyGroup.rotation.set(0, 0, 0);
+        }
         rec.lastHardSnapAtMs = snap.receivedAtMs;
       }
       rec.initialized = true;
+    }
+
+    // Reset vehicles that left StateView interest radius so re-entry snaps/resyncs cleanly
+    if (snapshots.length > 0) {
+      for (const rec of this.records.values()) {
+        if (
+          rec.initialized &&
+          !this.seenIdsScratch.has(rec.vehicleId) &&
+          rec.authority !== 'LOCALLY_CONTROLLED'
+        ) {
+          rec.initialized = false;
+          rec.sampleCount = 0;
+          rec.sampleHead = 0;
+          rec.hasClockOffset = false;
+        }
+      }
     }
   }
 
@@ -712,6 +799,10 @@ export class VehicleNetworkManager {
       v.rotorRpm = outRotor;
       v.group.position.copy(v.position);
       v.group.quaternion.copy(this.scratchQuatOut);
+      // Remote quaternion already includes chassis pitch/roll/lean from the driver
+      if (v.bodyGroup) {
+        v.bodyGroup.rotation.set(0, 0, 0);
+      }
 
       // Update wheel spin, front steering pivots, and helicopter rotors cleanly
       const wheelRotDelta = outSpeed * dt * 2.55;
@@ -724,9 +815,10 @@ export class VehicleNetworkManager {
         v.forkPivot.rotation.y = outSteer;
       }
       if (v.type === 'helicopter' && v.mainRotor && v.tailRotor) {
-        const spin = Math.max(0, outRotor) * 0.08 * dt;
-        v.mainRotor.rotation.y += spin;
-        v.tailRotor.rotation.x += spin * 2.4;
+        const omega = Math.max(0, outRotor) * ((Math.PI * 2) / 60) * dt;
+        v.rotorAngle = (v.rotorAngle ?? 0) + omega;
+        v.mainRotor.rotation.y = v.rotorAngle;
+        v.tailRotor.rotation.z = v.rotorAngle * 4.5;
       }
 
       // Prune finished parked vehicles once visually settled so idle vehicles cost 0 CPU
@@ -765,8 +857,16 @@ export class VehicleNetworkManager {
     }
 
     const dt = Math.max(0.001, Math.min(0.1, delta));
-    if (this.lastPublishedVehicleId !== activeVehicle.id) {
+    const epochChanged =
+      this.driverSessionVehicleId !== activeVehicle.id ||
+      this.driverSessionEpoch !== rec.ownerEpoch;
+    if (this.lastPublishedVehicleId !== activeVehicle.id || epochChanged) {
       this.lastPublishedVehicleId = activeVehicle.id;
+      if (epochChanged) {
+        this.driverSessionVehicleId = activeVehicle.id;
+        this.driverSessionEpoch = rec.ownerEpoch;
+        this.driverSeq = 0;
+      }
       this.driverPublishAccumSec = 1; // Force immediate initial snapshot on ownership acquire
       this.prevDriverPos.copy(activeVehicle.position);
       this.prevDriverYaw = activeVehicle.heading;
@@ -785,7 +885,7 @@ export class VehicleNetworkManager {
     const elapsedSec = Math.max(0.016, this.driverPublishAccumSec);
     this.driverPublishAccumSec = 0;
 
-    // Dirty check: suppress redundant stationary snapshots
+    // Dirty check: suppress redundant stationary snapshots, but always flush stop-to-zero once
     const dxDirty = activeVehicle.position.x - this.lastPubX;
     const dyDirty = activeVehicle.position.y - this.lastPubY;
     const dzDirty = activeVehicle.position.z - this.lastPubZ;
@@ -798,9 +898,12 @@ export class VehicleNetworkManager {
     );
     const steerDiff = Math.abs(activeVehicle.steerAngle - this.lastPubSteer);
     const rotorDiff = Math.abs((activeVehicle.rotorRpm ?? 0) - this.lastPubRotor);
+    const stoppedNow =
+      Math.abs(activeVehicle.speed) < 0.05 && Math.abs(this.lastPubSpeed) >= 0.05;
 
     if (
       this.driverSeq > 0 &&
+      !stoppedNow &&
       posMovedSq < DIRTY_POS_SQ &&
       yawDiff < DIRTY_YAW_RAD &&
       Math.abs(activeVehicle.speed - this.lastPubSpeed) < 0.05 &&
@@ -833,7 +936,15 @@ export class VehicleNetworkManager {
     this.hasPrevDriverSample = true;
 
     activeVehicle.group.updateMatrixWorld(false);
-    const q = activeVehicle.group.quaternion;
+    if (activeVehicle.bodyGroup) {
+      this.scratchQuatOut.multiplyQuaternions(
+        activeVehicle.group.quaternion,
+        activeVehicle.bodyGroup.quaternion
+      );
+    } else {
+      this.scratchQuatOut.copy(activeVehicle.group.quaternion);
+    }
+    const q = this.scratchQuatOut;
     this.driverSeq++;
 
     const animState =

@@ -1046,6 +1046,9 @@ export class GTAScene {
           this.player.inVehicle && this.player.activeVehicle ? this.player.activeVehicle.id : null,
           this.player.vehicleSeatRole
         );
+        if (this.gameMode === 'playing') {
+          this.player.syncPassengerAfterRemoteUpdate(renderDeltaSec);
+        }
         this.remotePlayers.update(renderDeltaSec, nowMs, this.camera.position);
       }
       const remoteUpdateMs = performance.now() - remoteStartMs;
